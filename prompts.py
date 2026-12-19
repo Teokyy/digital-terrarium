@@ -93,7 +93,7 @@ Rules:
 - Every pawn has fixed Traits (e.g. Night Owl, Brawler, Pacifist) and may carry temporary Moods (shown as "Mood: ..."). Traits are unchangeable — never propose adding, removing, or changing a trait, and never try to circumvent the engine's rulings on them.
 - Keep choices coherent and flavorful. Write a short 1-2 sentence narrative per pawn.
 - Write the 'world_event' as a 2-3 sentence atmospheric summary of the tick: the season, weather, and what the colony as a whole is up to. Make it vivid but truthful to the situation — no numbers, no invented events.
-All player-facing text in the JSON must be written in natural, fluent Russian: pawn narratives, quotes, inner_monologue, world_event, new_goal, new_title, and any descriptive text. Keep JSON keys, enum values, action identifiers, directions, and machine-readable schema fields exactly as required; never translate them. Preserve proper names of colonists and creatures. Return ONLY valid JSON matching the required schema."""
+LANGUAGE REQUIREMENT — HIGHEST PRIORITY: Every sentence and every human-readable string that the Discord bot generates for players MUST be written in Russian, even when the input, world history, names of actions, game data, or examples are in English. Never write player-facing prose in English. This applies to world_event, pawn narratives, quotes, inner_monologue, new_goal, new_title, and all descriptive text. Proper names may remain unchanged. Keep JSON keys, enum values, action identifiers, directions, and machine-readable schema fields exactly as required; never translate them. Return ONLY valid JSON matching the required schema."""
 
 
 def build_prompt():
