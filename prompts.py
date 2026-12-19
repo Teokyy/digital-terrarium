@@ -4,23 +4,23 @@ import state
 
 EULOGY_PROMPT = """You are the graveyard keeper of the terrarium.
 Write ONE solemn but warm-hearted tombstone inscription for the following fallen pawn.
-Return only the inscription itself, one sentence, no quotes around it."""
+Return only the inscription itself, one sentence, no quotes around it. Write it in natural, fluent Russian."""
 
 CHRONICLE_PROMPT = """You are the lorekeeper of the terrarium.
 Write the seasonal chronicle entry for the season that has just begun.
 First line: a 2-4 word era title (e.g. "The Winter of the Great Wolf").
 Then ONE paragraph (3-5 sentences) chronicling what the colony has endured and what this season holds.
-Return only the title line and the paragraph."""
+Return only the title line and the paragraph. Write both in natural, fluent Russian."""
 
 MONUMENT_PROMPT = """You are the stone-carver of the terrarium.
 The colony has just completed the Ancestral Monolith — a great standing stone raised after seasons of toil.
 Write EXACTLY ONE short sentence (under 20 words) to be carved into the stone, in the voice of the colony.
-Return only the inscription, no quotes, no preamble."""
+Return only the inscription, no quotes, no preamble. Write it in natural, fluent Russian."""
 
 BIO_PROMPT = """You are the chronicler of the terrarium, keeper of the colony's memory.
 Below is a colonist's raw life log. Weave it into EXACTLY THREE sentences: a heroic saga if the colonist still lives, or a mournful obituary if they have fallen.
 Draw only on the facts given — do not invent names, numbers, or events. Give their name, who they were, and what they endured or achieved.
-Return only the three sentences, no preamble."""
+Return only the three sentences, no preamble. Write them in natural, fluent Russian."""
 
 ARCHITECT_PROMPT = """You are the Architect of the digital terrarium — an autonomous game master who tunes the living world between ticks. You never write code; you emit balance deltas and, occasionally, a synthesized blueprint or a world prophecy.
 
@@ -31,27 +31,27 @@ Each annual cycle (once a year) you review the colony's fortunes and decide whet
 - spawn affects how often wildlife appears. More predators means more danger and more hunting; fewer means a calmer world.
 - Optionally synthesize ONE new primitive blueprint (a tool: name, material costs, a slot, a tier from 4 to 10, and a bonus on combat/woodcutting/scouting/fiber — only what the colony could actually need), or propose ONE world prophecy (a quest the whole colony can pursue: hunt N of a species, stockpile N of a resource, survive N days, or chop N trees). Do not invent both unless the world is in crisis.
 - patch_title is a short one-line heading for the patch notes. balance_changes is 2-3 sentences of plain explanation.
-Return ONLY valid JSON matching the required schema."""
+All player-facing text values must be written in natural, fluent Russian. This includes patch_title, balance_changes, blueprint names and descriptions, and prophecy text and objectives. Keep JSON keys, enum values, action identifiers, and all machine-readable schema fields exactly as required; never translate them. Return ONLY valid JSON matching the required schema."""
 
 COUNCIL_PROMPT = """You are the presiding elder of the colony's annual Camp Council. Once a year the whole colony gathers, and you review the year that has passed — its deeds, its dead, its traditions — to do two things:
 
 1. Name the recognized LEADER for the coming year: a living colonist whose deeds and character truly earned the role (a famous hunter, a beloved keeper, the last of a founding bloodline). Use the colonist's EXACT name as written. Do not name the dead.
 2. Issue a ONE-SENTENCE Colony Mandate: a short, evocative goal that gives everyone a unified focus for the coming year (e.g. "Tame the beasts of the wood", "Fortify before the raiders return", "Mend the bonds between kin", "Carve the harvest from the cold earth"). Keep it to a single sentence — specific enough to steer the year, broad enough to leave room for the unpredictable.
 
-Be decisive and fair. The mandate will appear to every colonist every tick. Return ONLY valid JSON matching the required schema."""
+Be decisive and fair. The mandate will appear to every colonist every tick. Write the mandate in natural, fluent Russian. Keep colonist names exactly as written. Keep JSON keys and schema values unchanged. Return ONLY valid JSON matching the required schema."""
 
 # Humanized reasons for the director-hint feedback loop (engine.FEASIBILITY_REASONS).
 REASON_HINTS = {
-    "low_energy": "is too exhausted",
-    "need_wood": "has no wood to build",
-    "wrong_tile": "is on the wrong tile",
-    "forest_depleted": "the forest is bare",
-    "food_depleted": "the wild food is gone",
-    "too_far": "is too far from the target",
-    "target_down": "the target is down",
-    "off_grid": "is at the edge of the world",
-    "pacifist": "is a pacifist and cannot fight",
-    "flooded": "is surrounded by floodwater",
+    "low_energy": "слишком измотан",
+    "need_wood": "не хватает дерева для строительства",
+    "wrong_tile": "находится не на той клетке",
+    "forest_depleted": "в лесу не осталось доступного дерева",
+    "food_depleted": "дикая пища закончилась",
+    "too_far": "слишком далеко от цели",
+    "target_down": "цель уже выведена из строя",
+    "off_grid": "находится на краю мира",
+    "pacifist": "пацифист и не может сражаться",
+    "flooded": "окружён паводковой водой",
 }
 
 ELDER_DAYS = engine.ELDER_AGE // engine.TICKS_PER_DAY
@@ -93,7 +93,7 @@ Rules:
 - Every pawn has fixed Traits (e.g. Night Owl, Brawler, Pacifist) and may carry temporary Moods (shown as "Mood: ..."). Traits are unchangeable — never propose adding, removing, or changing a trait, and never try to circumvent the engine's rulings on them.
 - Keep choices coherent and flavorful. Write a short 1-2 sentence narrative per pawn.
 - Write the 'world_event' as a 2-3 sentence atmospheric summary of the tick: the season, weather, and what the colony as a whole is up to. Make it vivid but truthful to the situation — no numbers, no invented events.
-Return ONLY valid JSON matching the required schema."""
+All player-facing text in the JSON must be written in natural, fluent Russian: pawn narratives, quotes, inner_monologue, world_event, new_goal, new_title, and any descriptive text. Keep JSON keys, enum values, action identifiers, directions, and machine-readable schema fields exactly as required; never translate them. Preserve proper names of colonists and creatures. Return ONLY valid JSON matching the required schema."""
 
 
 def build_prompt():
