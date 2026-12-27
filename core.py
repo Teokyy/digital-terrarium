@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 
 import requests
 
@@ -1028,6 +1029,62 @@ def _notify_extinction():
     pause_event.clear()
 
 
+def _clean_generated_text(value, limit, fallback, optional=False):
+    """Bound and reject obvious LLM repetition before it reaches the world feed."""
+    if value is None and optional:
+        return None
+    if not isinstance(value, str):
+        return fallback
+    text = "".join(ch for ch in value if ch.isprintable() or ch in "\\n\\t")
+    text = re.sub(r"\\s+", " ", text).strip()
+    if not text:
+        return fallback
+
+    words = re.findall(r"\\w+", text.lower(), flags=re.UNICODE)
+    if len(words) >= 8:
+        counts = {word: words.count(word) for word in set(words)}
+        if max(counts.values()) / len(words) > 0.35:
+            print("⚠️ Rejected repetitive LLM text")
+            return fallback
+        if len(words) >= 12:
+            trigrams = [" ".join(words[i:i + 3]) for i in range(len(words) - 2)]
+            if max(trigrams.count(gram) for gram in set(trigrams)) >= 4:
+                print("⚠️ Rejected looping LLM phrase")
+                return fallback
+
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:")
+    return text or fallback
+
+
+def _sanitize_tick_payload(payload):
+    """Sanitize every player-facing LLM string before schema validation/storage."""
+    if not isinstance(payload, dict):
+        raise ValueError("LLM response must be a JSON object")
+    payload["world_event"] = _clean_generated_text(
+        payload.get("world_event"), 500,
+        "Колония переживает очередной день в лесу."
+    )
+    for pid, pawn in state.world_state["pawns"].items():
+        decision = payload.get(pid)
+        if not isinstance(decision, dict):
+            continue  # Pydantic reports missing or malformed decisions below.
+        name = pawn.get("name", "Поселенец")
+        decision["narrative"] = _clean_generated_text(
+            decision.get("narrative"), 280,
+            f"{name} продолжает заниматься своими делами."
+        )
+        for field, limit in (
+            ("quote", 180), ("inner_monologue", 180),
+            ("flavor", 60), ("new_goal", 120), ("new_title", 60),
+        ):
+            if field in decision:
+                decision[field] = _clean_generated_text(
+                    decision[field], limit, None, optional=True
+                )
+    return payload
+
+
 async def run_tick():
     async with tick_lock:
         print(f"🌱 Tick {state.world_state['tick']} starting...")
@@ -1061,7 +1118,8 @@ async def run_tick():
             )
             if not content:
                 raise ValueError("LLM returned empty content")
-            data = TickResponse.model_validate_json(content)
+            payload = _sanitize_tick_payload(json.loads(content))
+            data = TickResponse.model_validate(payload)
             print(f"🤖 Tick #{state.world_state['tick']} decided by {model_used}")
         except Exception as e:
             print(f"❌ LLM or parsing error: {e}")
