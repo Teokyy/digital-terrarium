@@ -1035,12 +1035,12 @@ def _clean_generated_text(value, limit, fallback, optional=False):
         return None
     if not isinstance(value, str):
         return fallback
-    text = "".join(ch for ch in value if ch.isprintable() or ch in "\\n\\t")
-    text = re.sub(r"\\s+", " ", text).strip()
+    text = "".join(ch for ch in value if ch.isprintable() or ch in "\n\t")
+    text = re.sub(r"\s+", " ", text).strip()
     if not text:
         return fallback
 
-    words = re.findall(r"\\w+", text.lower(), flags=re.UNICODE)
+    words = re.findall(r"\w+", text.lower(), flags=re.UNICODE)
     if len(words) >= 8:
         counts = {word: words.count(word) for word in set(words)}
         if max(counts.values()) / len(words) > 0.35:
