@@ -117,6 +117,23 @@ class DiscordRead:
         g=self.guild()
         if path=='/v1/identity':
             u=self.fetch('/users/@me'); return {'id':u.get('id'),'username':u.get('username'),'bot':u.get('bot',False)}
+        if path=='/v1/bot-inbox':
+            now=dt.datetime.now(dt.timezone.utc)
+            since=timestamp(one(params,'since', (now-dt.timedelta(hours=2)).isoformat()))
+            if since>now or since<now-dt.timedelta(hours=24):raise BridgeError(400,'Use a time within the past 24 hours')
+            channels={c['id']:c for c in self.channels(g)}
+            u=self.fetch('/users/@me');bot_id=u.get('id')
+            if not u.get('bot') or bot_id!='1543059170717343764':raise BridgeError(403,'Dedicated bot identity mismatch')
+            # Only ordinary participant-facing channels; never tickets, staff or DMs.
+            scoped={'1543070811441729616','1568702734524354641','1568708823198203964','1568708976210743336','1543070807637360671','1543070817645105283','1543070819343667302','1543070814033678381'}
+            inbox=[]; failed=[]
+            for cid in sorted(scoped):
+                if cid not in channels or channels[cid].get('type') not in (0,5):continue
+                try: rows=self.fetch('/channels/'+cid+'/messages',{'limit':35})
+                except BridgeError:failed.append(cid);continue
+                items=direct_bot_replies(rows,bot_id,since)
+                for item in items:inbox.append({'channel_id':cid,'channel_name':channels[cid]['name'],**item})
+            return {'messages':sorted(inbox,key=lambda m:int(m['id'])),'failed_channels':failed,'scoped_channels':len(scoped)}
         if path=='/v1/ticket-nine':
             cid='1587935884840403118';self.check_channel(g,cid)
             channel=self.fetch('/channels/'+cid)
@@ -220,10 +237,33 @@ class DiscordRead:
         if path=='/v1/reactions': return self.reactions(g,one(params,'channel'),one(params,'message'),one(params,'emoji','🎉'))
         raise BridgeError(404,'Unknown read-only route')
 
+def direct_bot_replies(rows,bot_id,since):
+    # The user's request is about responses to the bot, not general chat surveillance.
+    # Return direct replies, mentions, and immediate follow-ups by a person the bot tagged.
+    out=[];byid={m.get('id'):m for m in rows};last_target=None;last_bot_at=None
+    for m in sorted(rows,key=lambda x:int(x['id'])):
+        author=m.get('author',{});uid=author.get('id');content=(m.get('content') or '')[:1500]
+        try:sent=timestamp(m.get('timestamp'))
+        except BridgeError:continue
+        mentions={u.get('id') for u in m.get('mentions',[])}
+        if uid==bot_id:
+            last_target=next(iter(mentions),None) if len(mentions)==1 else None
+            last_bot_at=sent
+            continue
+        if not uid or author.get('bot'):continue
+        referenced=m.get('referenced_message') or byid.get((m.get('message_reference') or {}).get('message_id'),{})
+        direct=referenced.get('author',{}).get('id')==bot_id
+        ping=bot_id in mentions
+        follow=bool(uid==last_target and last_bot_at and dt.timedelta(0)<=sent-last_bot_at<=dt.timedelta(hours=2))
+        if not follow and uid!=last_target:last_target=None
+        if sent>=since and content and (direct or ping or follow):
+            out.append({'id':m['id'],'timestamp':m['timestamp'],'author':author.get('username'),'content':content,'kind':'reply' if direct else 'mention' if ping else 'followup'})
+    return out
+
 def one(p,k,default=''):
     return p.get(k,[default])[0]
 
-ROUTES={'/v1/ticket-nine','/v1/server-safety','/v1/onboarding-audit','/v1/growth','/v1/recruitment-interest','/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
+ROUTES={'/v1/bot-inbox','/v1/ticket-nine','/v1/server-safety','/v1/onboarding-audit','/v1/growth','/v1/recruitment-interest','/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
 
 # Immutable deployment allowlists. No arbitrary URL, role edits, deletes, DMs,
 # mass mentions, permissions changes, moderation, or cross-guild writes.
