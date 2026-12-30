@@ -502,14 +502,25 @@ class DiscordWrite:
                 actual=[c['id'] for c in fresh]
                 return {**output,'actual':actual,'verified':actual==new}
         if path=='/v1/write/message':
-            keys(body,{'dry_run','channel','content','nonce'})
+            keys(body,{'dry_run','channel','content','nonce','reply_to'})
             cid=sf(body.get('channel')); content=bounded(body.get('content'),1,2000)
             nonce=bounded(body.get('nonce'),1,25)
             if not re.fullmatch(r'[A-Za-z0-9_-]+',nonce): raise BridgeError(400,'Invalid nonce')
             if cid not in self.text_channels: raise BridgeError(403,'Channel not allowlisted')
             self.client.check_channel(g,cid)
             payload={'content':content,'allowed_mentions':{'parse':[]},'nonce':nonce,'enforce_nonce':True}
-            if dry: return {'dry_run':True,'channel':cid,'mass_mentions':False}
+            target=None
+            if 'reply_to' in body:
+                mid=sf(body['reply_to'])
+                incoming=self.client.fetch('/channels/'+cid+'/messages/'+mid)
+                author=incoming.get('author') or {}
+                if incoming.get('id')!=mid or incoming.get('channel_id')!=cid or author.get('bot') or incoming.get('webhook_id'):
+                    raise BridgeError(403,'Reply must target a human message in this channel')
+                target=sf(author.get('id'))
+                payload['content']=bounded('<@'+target+'> '+content,1,2000)
+                payload['allowed_mentions']={'parse':[],'users':[target],'replied_user':False}
+                payload['message_reference']={'message_id':mid,'channel_id':cid,'guild_id':gid,'fail_if_not_exists':True}
+            if dry: return {'dry_run':True,'channel':cid,'mass_mentions':False,**({'target_user':target,'reply_to':mid} if target else {})}
             result=self.send('/channels/'+cid+'/messages','POST',payload)
             return {'id':result['id'],'channel':cid}
         if path=='/v1/write/event':
