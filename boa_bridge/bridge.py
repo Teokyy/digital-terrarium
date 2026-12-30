@@ -115,6 +115,13 @@ class DiscordRead:
         g=self.guild()
         if path=='/v1/identity':
             u=self.fetch('/users/@me'); return {'id':u.get('id'),'username':u.get('username'),'bot':u.get('bot',False)}
+        if path=='/v1/recruitment-interest':
+            cid='1568701102398906510'; mid=sf(one(params,'message'))
+            self.check_channel(g,cid); m=self.fetch('/channels/'+cid+'/messages/'+mid)
+            if not any('STAFF RECRUITMENT' in x for x in texts(m.get('components',[]))): raise BridgeError(403,'Not the recruitment announcement')
+            rows=self.fetch('/channels/'+cid+'/messages/'+mid+'/reactions/'+urllib.parse.quote('📩',safe=''),{'limit':100})
+            if len(rows)>=100:raise BridgeError(503,'Reaction snapshot exceeds limit')
+            return [{'id':u['id'],'username':u.get('username')} for u in rows if not u.get('bot')]
         if path=='/v1/news-sample':
             cid=one(params,'channel')
             if cid not in {'1578506280895512759','1578506419550818410'}: raise BridgeError(403,'News channel not allowlisted')
@@ -159,10 +166,22 @@ class DiscordRead:
 def one(p,k,default=''):
     return p.get(k,[default])[0]
 
-ROUTES={'/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
+ROUTES={'/v1/recruitment-interest','/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
 
 # Immutable deployment allowlists. No arbitrary URL, role edits, deletes, DMs,
 # mass mentions, permissions changes, moderation, or cross-guild writes.
+def texts(nodes):
+    out=[]
+    for n in nodes:
+        if n.get('type')==10:out.append(n.get('content',''))
+        if n.get('label'):out.append(n['label'])
+        for opt in n.get('options',[]):
+            if opt.get('label'):out.append(opt['label'])
+            if opt.get('description'):out.append(opt['description'])
+        out.extend(texts(n.get('components',[])))
+        if isinstance(n.get('accessory'),dict):out.extend(texts([n['accessory']]))
+    return out
+
 class DiscordWrite:
     def __init__(self, client, bot_id, text_channels, voice_channels, roles, send=None):
         self.client=client
@@ -184,6 +203,40 @@ class DiscordWrite:
         if not isinstance(body,dict) or type(body.get('dry_run')) is not bool:
             raise BridgeError(400,'Explicit dry_run true or false is required')
         g=self.scope(); gid=g['id']; dry=body['dry_run']
+        if path=='/v1/write/recruitment-card':
+            keys(body,{'dry_run','sections'})
+            cid='1568701102398906510'; tickets='1583591529451360389'
+            self.client.check_channel(g,cid);self.client.check_channel(g,tickets)
+            if cid not in self.text_channels: raise BridgeError(403,'Announcements channel not allowlisted')
+            sections=body.get('sections',[])
+            if not isinstance(sections,list) or not 1<=len(sections)<=6: raise BridgeError(400,'Use 1-6 sections')
+            sections=[bounded(x,1,1600) for x in sections]
+            if sum(map(len,sections))>3800 or 'STAFF RECRUITMENT' not in sections[0]:raise BridgeError(400,'Invalid recruitment card')
+            base='/channels/'+cid+'/messages'
+            with self.lock:
+                rows=self.client.fetch(base,{'limit':30}); panels=self.client.fetch('/channels/'+tickets+'/messages',{'limit':5})
+                ticket_info=[{'id':m['id'],'content':m.get('content','')[:1000],'components':texts(m.get('components',[]))[:25],'embeds':[{'title':e.get('title'),'description':(e.get('description') or '')[:1000]} for e in m.get('embeds',[])[:3]]} for m in panels]
+                earlier=next((m for m in rows if all(sec in texts(m.get('components',[])) for sec in sections)),None)
+                accent=0x800000; hook=None;wid=None;author=None
+                for m in rows:
+                    w_id=m.get('webhook_id')
+                    if not isinstance(w_id,str) or not SNOWFLAKE.fullmatch(w_id):continue
+                    try:
+                        w=self.client.fetch('/webhooks/'+w_id);tok=w.get('token','')
+                        if w.get('id')==w_id and w.get('channel_id')==cid and w.get('guild_id')==gid and re.fullmatch(r'[A-Za-z0-9_.-]{20,200}',tok):
+                            wid=w_id;hook=tok;author=m.get('author',{}).get('username');accent=next((c.get('accent_color') for c in m.get('components',[]) if c.get('type')==17 and isinstance(c.get('accent_color'),int)),accent);break
+                    except BridgeError:continue
+                if dry:return {'dry_run':True,'ticket_panels':ticket_info,'mode':'existing_webhook' if hook else 'dedicated_bot','author':author,'accent':accent,'already_sent':earlier.get('id') if earlier else None}
+                if earlier:return {'id':earlier['id'],'already_sent':True,'verified':True}
+                payload={'flags':32768,'components':[{'type':17,'accent_color':accent,'components':[{'type':10,'content':sec} for sec in sections]}],'allowed_mentions':{'parse':[]}}
+                if hook:sent=self.client._fetch('/webhooks/'+wid+'/'+hook,{'wait':'true','with_components':'true'},False,method='POST',payload=payload)
+                else:sent=self.send(base,'POST',payload)
+                verify=self.client.fetch(base+'/'+sent['id'])
+                if not all(sec in texts(verify.get('components',[])) for sec in sections):raise BridgeError(503,'Card readback failed; do not retry before checking')
+                reaction_ok=False
+                try:self.send(base+'/'+sent['id']+'/reactions/'+urllib.parse.quote('📩',safe='')+'/@me','PUT',None);reaction_ok=True
+                except BridgeError:pass
+                return {'id':sent['id'],'verified':True,'already_sent':False,'author':verify.get('author',{}).get('username'),'reaction_seeded':reaction_ok}
         if path=='/v1/write/refresh-giveaway':
             keys(body,{'dry_run'})
             cid='1585393294207221842'; mid='1585572846132920392'
@@ -383,7 +436,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
