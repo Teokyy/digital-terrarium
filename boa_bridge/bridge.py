@@ -402,6 +402,85 @@ class DiscordWrite:
                         item['state']='granted'
                     result.append(item)
             return {'dry_run':dry,'member':username,'bot_position':highest,'roles':result}
+        if path=='/v1/write/game-onboarding':
+            keys(body,{'dry_run','expected_digest'})
+            path='/guilds/'+gid+'/onboarding'
+            game_ids={'1543065460713594910','1543065462408085610','1543065464039809046','1543065467256574045','1543065468611330201','1543065469983002745','1543065472025497660','1543065474923897043','1543065476253360210','1543065477272834051','1543065478765748254','1543065479948533881','1543065481307627610'}
+            def normalized(config):
+                prompts=[]
+                for p in config.get('prompts',[]):
+                    q={k:p[k] for k in ('id','title','type','single_select','required','in_onboarding')}
+                    opts=[]
+                    for o in p.get('options',[]):
+                        v={k:o[k] for k in ('id','title','role_ids','channel_ids')}
+                        v['description']=o.get('description')
+                        e=o.get('emoji') or {}
+                        if e or o.get('emoji_id') or o.get('emoji_name'):
+                            v.update(emoji_id=e.get('id',o.get('emoji_id')),emoji_name=e.get('name',o.get('emoji_name')),emoji_animated=bool(e.get('animated',o.get('emoji_animated',False))))
+                        opts.append(v)
+                    q['options']=opts;prompts.append(q)
+                return {'enabled':config.get('enabled'),'mode':config.get('mode'),'default_channel_ids':config.get('default_channel_ids',[]),'prompts':prompts}
+            with self.lock:
+                before=normalized(self.client.fetch(path))
+                if before['enabled'] is not True:raise BridgeError(409,'Onboarding no longer enabled')
+                target=[p for p in before['prompts'] if p['title']=='В какие игры вы играете?']
+                if len(target)!=1:raise BridgeError(409,'Expected existing game prompt missing')
+                options=target[0]['options']
+                if len(options)!=13 or any(len(o['role_ids'])!=1 or o['channel_ids'] for o in options) or {o['role_ids'][0] for o in options}!=game_ids:raise BridgeError(409,'Game options unexpectedly changed')
+                digest=hashlib.sha256(json.dumps(before,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+                after=json.loads(json.dumps(before));updated=next(p for p in after['prompts'] if p['id']==target[0]['id'])
+                updated.update(in_onboarding=True,required=False,single_select=False)
+                result={'id':updated['id'],'expected_digest':digest,'already_updated':after==before,'options':[o['title'] for o in options],'default_channel_count':len(before['default_channel_ids']),'other_prompts':len(before['prompts'])-1}
+                if dry:return {'dry_run':True,**result}
+                if body.get('expected_digest')!=digest:raise BridgeError(409,'Onboarding changed since preview')
+                if after!=before:
+                    self.send(path,'PUT',{'prompts':after['prompts']})
+                check=normalized(self.client.fetch(path))
+                if check!=after:raise BridgeError(503,'Onboarding readback differs; inspect before retrying')
+                return {**result,'verified':True,'in_onboarding':True,'required':False,'single_select':False}
+        if path=='/v1/write/game-role-guide':
+            keys(body,{'dry_run','expected_digest'})
+            cid='1543070806139998229';mid='1568969442145210470'
+            self.client.check_channel(g,cid)
+            base='/channels/'+cid+'/messages';original_path=base+'/'+mid
+            section=('## 🎮 GAME ROLES 骨\n'
+                     'Выбери игры, в которые ты играешь, чтобы другим участникам было проще найти тебя для пати.\n\n'
+                     '**Открой <id:customize> → «В какие игры вы играете?»** и отметь нужные варианты. '
+                     'Если ссылка не открывается на телефоне, выбери «Каналы и роли» в списке каналов сервера. '
+                     'Можно менять выбор в любое время.\n\n'
+                     '💥 CS2 · 🎯 VALORANT · ⛏ Minecraft · 🌟 Brawl Stars · 🌾 Stardew Valley · ⚡ Fortnite · 🧱 Roblox · 🌸 Genshin Impact · 🚗 GTA · 🧟 Rust · ⚔ League of Legends · 🏹 Apex Legends · 🔪 Dead by Daylight\n\n'
+                     'Ищи напарников в <#1543070819343667302>.')
+            with self.lock:
+                original=self.client.fetch(original_path);components=original.get('components',[])
+                if original.get('id')!=mid or not components:raise BridgeError(409,'Original roles card changed')
+                before=texts(components);digest=hashlib.sha256(json.dumps(components,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+                rows=self.client.fetch(base,{'limit':15})
+                existing=next((m for m in rows if section in texts(m.get('components',[])) and (m.get('id')==mid or m.get('author',{}).get('id')==self.bot_id)),None)
+                accent=next((n.get('accent_color') for n in components if n.get('type')==17 and isinstance(n.get('accent_color'),int)),0x800000)
+                wid=original.get('webhook_id');hook=None;own=original.get('author',{}).get('id')==self.bot_id
+                if isinstance(wid,str) and SNOWFLAKE.fullmatch(wid):
+                    try:
+                        w=self.client.fetch('/webhooks/'+wid);tok=w.get('token','')
+                        if w.get('id')==wid and w.get('channel_id')==cid and w.get('guild_id')==gid and re.fullmatch(r'[A-Za-z0-9_.-]{20,200}',tok):hook=tok
+                    except BridgeError:pass
+                edit=(hook or own) and len(components)==1 and components[0].get('type')==17 and len(components[0].get('components',[]))<9 and sum(map(len,before))+len(section)<3800
+                result={'expected_digest':digest,'existing_id':existing.get('id') if existing else None,'mode':'edit_original' if edit else 'separate_card','original_text':before,'section':section}
+                if dry:return {'dry_run':True,**result}
+                if body.get('expected_digest')!=digest:raise BridgeError(409,'Roles card changed since preview')
+                if existing:sent_id=existing['id']
+                elif edit:
+                    components[0]['components'].append({'type':10,'content':section})
+                    payload={'components':components,'allowed_mentions':{'parse':[]}}
+                    if hook:self.client._fetch('/webhooks/'+wid+'/'+hook+'/messages/'+mid,{'with_components':'true'},False,method='PATCH',payload=payload)
+                    else:self.send(original_path,'PATCH',payload)
+                    sent_id=mid
+                else:
+                    payload={'flags':32768,'components':[{'type':17,'accent_color':accent,'components':[{'type':10,'content':section}]}],'allowed_mentions':{'parse':[]}}
+                    sent_id=self.send(base,'POST',payload)['id']
+                check=self.client.fetch(base+'/'+sent_id)
+                if section not in texts(check.get('components',[])) or sent_id==mid and not all(s in texts(check.get('components',[])) for s in before):
+                    raise BridgeError(503,'Game roles guide not verified; inspect before retrying')
+                return {'id':sent_id,'verified':True,'mode':result['mode'],'already_updated':bool(existing)}
         if path=='/v1/write/expand-recruitment':
             keys(body,{'dry_run','expected_digest'})
             cid='1543070807637360671';mid='1587876566778773605'
@@ -859,7 +938,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/expand-recruitment','/v1/write/operator-interview','/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/game-onboarding','/v1/write/game-role-guide','/v1/write/expand-recruitment','/v1/write/operator-interview','/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
