@@ -115,6 +115,26 @@ class DiscordRead:
         g=self.guild()
         if path=='/v1/identity':
             u=self.fetch('/users/@me'); return {'id':u.get('id'),'username':u.get('username'),'bot':u.get('bot',False)}
+        if path=='/v1/onboarding-audit':
+            ob=self.fetch('/guilds/'+g['id']+'/onboarding'); channels=self.fetch('/guilds/'+g['id']+'/channels'); roles=self.fetch('/guilds/'+g['id']+'/roles')
+            byid={c['id']:c for c in channels}; role_byid={r['id']:r for r in roles}; member='1543065447707189271'
+            def permissions(c,rids):
+                p=0
+                for rid in rids:p|=int(role_byid.get(rid,{}).get('permissions','0'))
+                for o in c.get('permission_overwrites',[]):
+                    if o.get('id')==g['id']:p=(p&~int(o.get('deny','0')))|int(o.get('allow','0'))
+                allow=deny=0
+                for o in c.get('permission_overwrites',[]):
+                    if o.get('type')==0 and o.get('id') in rids and o.get('id')!=g['id']:
+                        allow|=int(o.get('allow','0'));deny|=int(o.get('deny','0'))
+                return (p&~deny)|allow
+            visible=[]
+            for c in channels:
+                if c.get('type') not in (0,2,5,13,15,16):continue
+                pp=permissions(c,[g['id'],member]);ep=permissions(c,[g['id']]);
+                if pp&(1<<10):visible.append({'id':c['id'],'name':c.get('name'),'type':c['type'],'parent_id':c.get('parent_id'),'default':c['id'] in ob.get('default_channel_ids',[]),'everyone_send':bool(ep&(1<<11)),'member_send_or_connect':bool(pp&((1<<20) if c['type'] in (2,13) else (1<<11)))})
+            prompts=[{'title':p.get('title'),'required':p.get('required'),'in_onboarding':p.get('in_onboarding'),'options':[{'title':o.get('title'),'channels':[byid.get(x,{}).get('name',x) for x in o.get('channel_ids',[])],'roles':[role_byid.get(x,{}).get('name',x) for x in o.get('role_ids',[])]} for o in p.get('options',[])][:30]} for p in ob.get('prompts',[])]
+            return {'enabled':ob.get('enabled',False),'mode':ob.get('mode'),'default_channels':[{'id':x,'name':byid.get(x,{}).get('name'),'type':byid.get(x,{}).get('type')} for x in ob.get('default_channel_ids',[])],'prompts':prompts,'member_accessible_channels':visible,'total_channels':len(channels),'role_count':len(roles),'system_channel_id':g.get('system_channel_id'),'rules_channel_id':g.get('rules_channel_id')}
         if path=='/v1/growth':
             # Current human members grouped by local join date; no names or IDs returned.
             tz=dt.timezone(dt.timedelta(hours=5)); now=dt.datetime.now(tz); cutoff=now.date()-dt.timedelta(days=59)
@@ -190,7 +210,7 @@ class DiscordRead:
 def one(p,k,default=''):
     return p.get(k,[default])[0]
 
-ROUTES={'/v1/growth','/v1/recruitment-interest','/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
+ROUTES={'/v1/onboarding-audit','/v1/growth','/v1/recruitment-interest','/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
 
 # Immutable deployment allowlists. No arbitrary URL, role edits, deletes, DMs,
 # mass mentions, permissions changes, moderation, or cross-guild writes.
@@ -205,6 +225,13 @@ def texts(nodes):
         out.extend(texts(n.get('components',[])))
         if isinstance(n.get('accessory'),dict):out.extend(texts([n['accessory']]))
     return out
+
+WINTER_NAME='❄️ ᴡɪɴᴛᴇʀ ʙᴏɴᴇ · 2027 骨'
+WINTER_COLOR=0xA7D8EC
+WINTER_CID='1543070807637360671'
+WINTER_MARKER='WINTER BONE · 2027'
+WINTER_END=dt.datetime(2027,1,1,18,59,59,tzinfo=dt.timezone.utc)
+WINTER_SECTIONS=['## ❄️ WINTER BONE · 2027 骨\n**Эксклюзивная новогодняя роль BONE OF ADAM.**\n\nПамять о том, что ты встретил этот Новый год вместе с нашим комьюнити.','## 🎄 КАК ПОЛУЧИТЬ\nПоставь реакцию 🎄 под этим сообщением. Роль выдаётся автоматически, обычно в течение двух минут.\n\n**Забрать можно до 1 января, 23:59 ЕКБ (21:59 МСК).** После этого роль больше не будет выдаваться, но останется у тех, кто успел.\n\nС наступающим, Bone Of Adam! 🦴']
 
 class DiscordWrite:
     def __init__(self, client, bot_id, text_channels, voice_channels, roles, send=None):
@@ -227,6 +254,29 @@ class DiscordWrite:
         if not isinstance(body,dict) or type(body.get('dry_run')) is not bool:
             raise BridgeError(400,'Explicit dry_run true or false is required')
         g=self.scope(); gid=g['id']; dry=body['dry_run']
+        if path=='/v1/write/winter-card':
+            keys(body,{'dry_run'})
+            cid=WINTER_CID; self.client.check_channel(g,cid)
+            if cid not in self.text_channels or dt.datetime.now(dt.timezone.utc)>WINTER_END:raise BridgeError(403,'Winter card inactive')
+            base='/channels/'+cid+'/messages'
+            with self.lock:
+                roles=self.client.fetch('/guilds/'+gid+'/roles'); matches=[r for r in roles if r.get('name')==WINTER_NAME]
+                if len(matches)>1:raise BridgeError(409,'Duplicate winter roles; no actions taken')
+                role=matches[0] if matches else None
+                if role and (role.get('managed') or int(role.get('permissions','-1'))!=0):raise BridgeError(403,'Existing winter role is not cosmetic')
+                rows=self.client.fetch(base,{'limit':100}); earlier=next((m for m in rows if m.get('author',{}).get('id')==self.bot_id and all(sec in texts(m.get('components',[])) for sec in WINTER_SECTIONS)),None)
+                if dry:return {'dry_run':True,'existing_role':role.get('id') if role else None,'existing_post':earlier.get('id') if earlier else None,'color':WINTER_COLOR,'ends_at':WINTER_END.isoformat()}
+                if not role:
+                    role=self.send('/guilds/'+gid+'/roles','POST',{'name':WINTER_NAME,'permissions':'0','color':WINTER_COLOR,'hoist':False,'mentionable':False})
+                if int(role.get('permissions','-1'))!=0 or role.get('name')!=WINTER_NAME:raise BridgeError(503,'Created role verification failed')
+                check=self.client.fetch('/guilds/'+gid+'/roles'); role=next((r for r in check if r['id']==role['id'] and r['name']==WINTER_NAME and int(r['permissions'])==0),None)
+                if not role:raise BridgeError(503,'Winter role not verified')
+                if earlier:sent=earlier
+                else:sent=self.send(base,'POST',{'flags':32768,'components':[{'type':17,'accent_color':WINTER_COLOR,'components':[{'type':10,'content':sec} for sec in WINTER_SECTIONS]}],'allowed_mentions':{'parse':[]}})
+                verify=self.client.fetch(base+'/'+sent['id'])
+                if verify.get('author',{}).get('id')!=self.bot_id or not all(sec in texts(verify.get('components',[])) for sec in WINTER_SECTIONS):raise BridgeError(503,'Winter post not verified')
+                self.send(base+'/'+sent['id']+'/reactions/'+urllib.parse.quote('🎄',safe='')+'/@me','PUT',None)
+                return {'role_id':role['id'],'name':role['name'],'color':role.get('color'),'post_id':sent['id'],'verified':True,'ends_at':WINTER_END.isoformat()}
         if path=='/v1/write/approved-staff':
             keys(body,{'dry_run','target'})
             assignments={'moderator':('866715727608414269','_exclusive44',['1543065513498779648','1568702986119807026']),'dungeon_master':('533307079545585674','superdrocher228',['1568781680414564502'])}
@@ -505,7 +555,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
@@ -545,6 +595,53 @@ def handler_factory(client, secret, writer=None, write_secret=None):
         do_PATCH=do_PUT
     return Handler
 
+def winter_claim_once(writer,final=False):
+    if dt.datetime.now(dt.timezone.utc)>WINTER_END+dt.timedelta(seconds=120 if final else 0):return {'active':False,'granted':0}
+    g=writer.scope(); gid=g['id']; base='/channels/'+WINTER_CID+'/messages'
+    writer.client.check_channel(g,WINTER_CID)
+    with writer.lock:
+        roles=writer.client.fetch('/guilds/'+gid+'/roles'); matches=[r for r in roles if r.get('name')==WINTER_NAME]
+        if len(matches)!=1:return {'active':True,'granted':0}
+        role=matches[0];rid=role['id']
+        if role.get('managed') or int(role.get('permissions','-1'))!=0:return {'active':False,'granted':0}
+        actor=writer.client.fetch('/guilds/'+gid+'/members/'+writer.bot_id);ar=set(actor.get('roles',[])); highest=max((r['position'] for r in roles if r['id'] in ar),default=-1)
+        if role['position']>=highest:return {'active':False,'granted':0}
+        rows=writer.client.fetch(base,{'limit':100}); post=next((m for m in rows if m.get('author',{}).get('id')==writer.bot_id and all(sec in texts(m.get('components',[])) for sec in WINTER_SECTIONS)),None)
+        if post is None:return {'active':True,'granted':0}
+        # Bounded pagination, all human reaction signups. Only one exact cosmetic role can be granted.
+        reactors=set();after=None
+        for _ in range(10):
+            params={'limit':100}
+            if after:params['after']=after
+            page=writer.client.fetch(base+'/'+post['id']+'/reactions/'+urllib.parse.quote('🎄',safe=''),params)
+            reactors.update(u['id'] for u in page if u.get('id') and not u.get('bot'))
+            if len(page)<100:break
+            nxt=page[-1]['id']
+            if nxt==after:raise BridgeError(503,'Winter reaction pagination stalled')
+            after=nxt
+        else:raise BridgeError(503,'Winter reaction page limit')
+        if not reactors:return {'active':True,'granted':0}
+        members=writer.client.fetch('/guilds/'+gid+'/members',{'limit':1000})
+        if len(members)>=1000:raise BridgeError(503,'Winter claim member page limit')
+        granted=0
+        for m in members:
+            u=m.get('user',{}); uid=u.get('id')
+            if uid in reactors and not u.get('bot') and rid not in m.get('roles',[]):
+                writer.send('/guilds/'+gid+'/members/'+uid+'/roles/'+rid,'PUT',None);granted+=1
+        return {'active':True,'granted':granted}
+
+def winter_worker(writer):
+    while True:
+        now=dt.datetime.now(dt.timezone.utc); final=now>=WINTER_END
+        if final and now>WINTER_END+dt.timedelta(seconds=120):break
+        try:
+            result=winter_claim_once(writer,final=final)
+            if result.get('granted'):print('Winter roles granted:',result['granted'],flush=True)
+        except Exception:print('Winter claim check unavailable',flush=True)
+        if final:break
+        remaining=(WINTER_END-dt.datetime.now(dt.timezone.utc)).total_seconds()
+        time.sleep(max(0,min(120,remaining)))
+
 def main():
     token=os.environ['DISCORD_BOT_TOKEN']; secret=os.environ['BOA_BRIDGE_SECRET']
     if len(secret)<32: raise ValueError('Bridge credential must contain at least 32 characters')
@@ -555,6 +652,8 @@ def main():
         if len(write_secret)<32 or hmac.compare_digest(write_secret,secret): raise ValueError('Separate strong write credential required')
         writer=DiscordWrite(client,os.getenv('BOA_BOT_ID',''),
             os.getenv('BOA_WRITE_TEXT_CHANNELS','').split(','),os.getenv('BOA_WRITE_VOICE_CHANNELS','').split(','),os.getenv('BOA_WRITE_ROLES','').split(','))
+    if writer and os.getenv('BOA_WINTER_ENABLED')=='true' and dt.datetime.now(dt.timezone.utc)<=WINTER_END+dt.timedelta(seconds=120):
+        threading.Thread(target=winter_worker,args=(writer,),daemon=True).start()
     ThreadingHTTPServer(('0.0.0.0',int(os.getenv('PORT','8080'))),handler_factory(client,secret,writer,write_secret)).serve_forever()
 
 if __name__=='__main__': main()
