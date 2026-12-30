@@ -115,6 +115,8 @@ class DiscordRead:
         g=self.guild()
         if path=='/v1/identity':
             u=self.fetch('/users/@me'); return {'id':u.get('id'),'username':u.get('username'),'bot':u.get('bot',False)}
+        if path=='/v1/server-safety':
+            return safety_snapshot(self,g)
         if path=='/v1/onboarding-audit':
             ob=self.fetch('/guilds/'+g['id']+'/onboarding'); channels=self.fetch('/guilds/'+g['id']+'/channels'); roles=self.fetch('/guilds/'+g['id']+'/roles')
             byid={c['id']:c for c in channels}; role_byid={r['id']:r for r in roles}; member='1543065447707189271'
@@ -210,7 +212,7 @@ class DiscordRead:
 def one(p,k,default=''):
     return p.get(k,[default])[0]
 
-ROUTES={'/v1/onboarding-audit','/v1/growth','/v1/recruitment-interest','/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
+ROUTES={'/v1/server-safety','/v1/onboarding-audit','/v1/growth','/v1/recruitment-interest','/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
 
 # Immutable deployment allowlists. No arbitrary URL, role edits, deletes, DMs,
 # mass mentions, permissions changes, moderation, or cross-guild writes.
@@ -254,6 +256,23 @@ class DiscordWrite:
         if not isinstance(body,dict) or type(body.get('dry_run')) is not bool:
             raise BridgeError(400,'Explicit dry_run true or false is required')
         g=self.scope(); gid=g['id']; dry=body['dry_run']
+        if path=='/v1/write/server-safety':
+            keys(body,{'dry_run'})
+            with self.lock:
+                before=safety_snapshot(self.client,g)
+                plan=safety_plan(before)
+                if dry:return {'dry_run':True,'before':before,'plan':plan}
+                # Guild profile and built-in Discord AutoMod only; never ban, timeout or delete.
+                base='/guilds/'+gid
+                if plan['guild']:
+                    self.send(base,'PATCH',plan['guild'])
+                for op in plan['rules']:
+                    self.send(base+'/auto-moderation/rules'+('/'+sf(op['id']) if op.get('id') else ''),op['method'],op['payload'])
+                after=safety_snapshot(self.client,self.client.guild())
+                remaining=safety_plan(after)
+                if remaining['guild'] or remaining['rules']:
+                    raise BridgeError(503,'Safety verification incomplete; inspect server-safety before retrying')
+                return {'verified':True,'before':before,'after':after,'applied':plan}
         if path=='/v1/write/winter-card':
             keys(body,{'dry_run'})
             cid=WINTER_CID; self.client.check_channel(g,cid)
@@ -535,6 +554,56 @@ class DiscordWrite:
             return {'member':uid,'role':rid,'granted':True}
         raise BridgeError(404,'Unknown write route')
 
+BOA_DESCRIPTION='BONES OF ADAM 骨 — русскоязычное игровое сообщество. Собирай пати, общайся в войсах, участвуй в турнирах, D&D и совместных просмотрах. Новости игр и аниме, стримеры и мероприятия. Найди свою компанию.'
+BOA_MOD_LOG='1543070845373649090'
+
+def safety_snapshot(client,g):
+    base='/guilds/'+g['id']
+    rules=client.fetch(base+'/auto-moderation/rules')
+    channels=client.fetch(base+'/channels')
+    roles=client.fetch(base+'/roles')
+    # Only use a known staff-only text channel, with explicit everyone deny and
+    # view grants limited to moderation-capable roles (no member-specific grants).
+    log=next((c for c in channels if c.get('id')==BOA_MOD_LOG and c.get('type')==0),None)
+    rmap={r['id']:int(r.get('permissions','0')) for r in roles}
+    view=1<<10; staff=(1<<3)|(1<<5)|(1<<13)|(1<<40)
+    ow=log.get('permission_overwrites',[]) if log else []
+    private=bool(log and any(o.get('id')==g['id'] and int(o.get('deny','0'))&view for o in ow)
+            and all(o.get('type')==0 and o.get('id')!=g['id'] and rmap.get(o.get('id'),0)&staff
+                    for o in ow if int(o.get('allow','0'))&view))
+    return {'guild':{k:g.get(k) for k in ('id','name','description','verification_level','default_message_notifications','explicit_content_filter','features')},
+            'private_mod_log':BOA_MOD_LOG if private else None,
+            'rules':[{k:r.get(k) for k in ('id','name','event_type','trigger_type','trigger_metadata','actions','enabled','exempt_roles','exempt_channels')} for r in rules]}
+
+def safety_plan(snapshot):
+    g=snapshot['guild']; changes={}; ops=[]; notes=[]
+    if g.get('description')!=BOA_DESCRIPTION: changes['description']=BOA_DESCRIPTION
+    if g.get('verification_level')==0: changes['verification_level']=1
+    if g.get('default_message_notifications')==0: changes['default_message_notifications']=1
+    log=snapshot.get('private_mod_log')
+    for trigger,name in ((3,'BOA · Антиспам'),(5,'BOA · Массовые упоминания')):
+        matches=[r for r in snapshot['rules'] if r.get('trigger_type')==trigger]
+        if len(matches)>1:raise BridgeError(409,'Duplicate native AutoMod rule type')
+        existing=matches[0] if matches else None
+        if existing and existing.get('event_type')!=1:raise BridgeError(409,'Unexpected native AutoMod event type')
+        if existing and not existing.get('enabled') and any(a.get('type') not in (1,2) for a in existing.get('actions') or []):
+            notes.append({'rule':existing['name'],'reason':'Existing disabled rule has punitive actions; left unchanged'})
+            continue
+        actions=list(existing.get('actions') or []) if existing else []
+        original=actions.copy()
+        if not any(a.get('type')==1 for a in actions):actions.append({'type':1})
+        if log and not any(a.get('type')==2 for a in actions):actions.append({'type':2,'metadata':{'channel_id':log}})
+        if existing:
+            payload={}
+            if not existing.get('enabled'):payload['enabled']=True
+            if actions!=original:payload['actions']=actions
+            if payload:ops.append({'method':'PATCH','id':existing['id'],'payload':payload})
+        else:
+            payload={'name':name,'event_type':1,'trigger_type':trigger,'enabled':True,'actions':actions}
+            if trigger==5:payload['trigger_metadata']={'mention_total_limit':8,'mention_raid_protection_enabled':True}
+            ops.append({'method':'POST','payload':payload})
+    return {'guild':changes,'rules':ops,'notes':notes}
+
 def sf(v):
     if not isinstance(v,str) or not SNOWFLAKE.fullmatch(v): raise BridgeError(400,'Invalid ID')
     return v
@@ -555,7 +624,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
