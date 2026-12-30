@@ -165,6 +165,57 @@ class DiscordWrite:
         if not isinstance(body,dict) or type(body.get('dry_run')) is not bool:
             raise BridgeError(400,'Explicit dry_run true or false is required')
         g=self.scope(); gid=g['id']; dry=body['dry_run']
+        if path=='/v1/write/refresh-giveaway':
+            keys(body,{'dry_run'})
+            cid='1585393294207221842'; mid='1585572846132920392'
+            self.client.check_channel(g,cid)
+            if cid not in self.text_channels: raise BridgeError(403,'Giveaway channel not allowlisted')
+            base='/channels/'+cid+'/messages'; link='https://discord.com/channels/'+gid+'/'+cid+'/'+mid
+            reminder=('||@everyone||\n\n**🎁 ПОСЛЕДНИЙ ШАНС ПОЛУЧИТЬ NITRO! 🎄**\n\n'
+                      'До окончания новогоднего розыгрыша остался один день! На кону **Discord Nitro Full на 3 месяца**.\n\n'
+                      'Условие стало проще: поставь реакцию 🎉 под [основным постом]('+link+'). **5-й уровень Juniper больше не требуется!**\n\n'
+                      '⏰ Приём участников заканчивается **31 декабря**. Победителя объявим и вручим приз **2 января**.\n\n'
+                      'Успей принять участие! ❤️\n**BONE OF ADAM**')
+            marker='ПОСЛЕДНИЙ ШАНС ПОЛУЧИТЬ NITRO!'
+            def reaction_count(m):return sum(r.get('count',0) for r in m.get('reactions',[]) if r.get('emoji',{}).get('name')=='🎉')
+            with self.lock:
+                original=self.client.fetch(base+'/'+mid); content=original.get('content',''); updated=content
+                old_line='• Достигни хотя бы 5 уровня в боте Juniper до окончания розыгрыша — 31 декабря 2026 года.'
+                start='Необязательно иметь 5 уровень прямо сейчас'; end='⏰ Итоги'
+                already='5-й уровень Juniper не требуется.' in content
+                if not already:
+                    if old_line not in content or start not in content or end not in content or 'NEW YEAR NITRO GIVEAWAY' not in content:
+                        raise BridgeError(409,'Original giveaway text unexpectedly changed; no action taken')
+                    updated=content.replace(old_line,'• **5-й уровень Juniper не требуется.**',1)
+                    before,tail=updated.split(start,1)
+                    _,after=tail.split(end,1);updated=before+end+after
+                    updated=updated.replace('завершается приём участников и проверка условий','завершается приём участников',1)
+                wid=original.get('webhook_id'); hook=None
+                if isinstance(wid,str) and SNOWFLAKE.fullmatch(wid):
+                    try:
+                        w=self.client.fetch('/webhooks/'+wid); tok=w.get('token','')
+                        if w.get('id')==wid and w.get('channel_id')==cid and w.get('guild_id')==gid and re.fullmatch(r'[A-Za-z0-9_.-]{20,200}',tok):hook=tok
+                    except BridgeError: pass
+                own=original.get('author',{}).get('id')==self.bot_id
+                can_edit=already or own or hook is not None
+                recent=self.client.fetch(base,{'limit':50})
+                earlier=next((m for m in recent if marker in m.get('content','') and link in m.get('content','') and (m.get('author',{}).get('id')==self.bot_id or (wid and m.get('webhook_id')==wid))),None)
+                result={'dry_run':dry,'can_edit':can_edit,'already_edited':already,'reactions_before':reaction_count(original),'prior_reminder':earlier.get('id') if earlier else None}
+                if dry:return result
+                if not already and can_edit:
+                    if hook:self.client._fetch('/webhooks/'+wid+'/'+hook+'/messages/'+mid,None,False,method='PATCH',payload={'content':updated,'allowed_mentions':{'parse':[]}})
+                    else:self.send(base+'/'+mid,'PATCH',{'content':updated,'allowed_mentions':{'parse':[]}})
+                check=self.client.fetch(base+'/'+mid)
+                edited=check.get('content')==updated and (already or can_edit)
+                if can_edit and not edited: raise BridgeError(503,'Original edit not verified; reminder not sent')
+                result.update({'original_id':mid,'edited':edited,'reactions_after':reaction_count(check)})
+                if earlier:return {**result,'reminder_id':earlier['id'],'mention_everyone':earlier.get('mention_everyone',False),'already_sent':True}
+                payload={'content':reminder,'allowed_mentions':{'parse':['everyone']}}
+                if hook:sent=self.client._fetch('/webhooks/'+wid+'/'+hook,{'wait':'true'},False,method='POST',payload=payload)
+                else:sent=self.send(base,'POST',payload)
+                verified=self.client.fetch(base+'/'+sent['id'])
+                if verified.get('content')!=reminder: raise BridgeError(503,'Reminder read-back did not match; do not retry blindly')
+                return {**result,'reminder_id':sent['id'],'mention_everyone':verified.get('mention_everyone',False),'already_sent':False}
         if path=='/v1/write/repair-navigator':
             keys(body,{'dry_run','sections'})
             cid='1568700653864489231'; original_id='1568770726629216327'; own_id='1587864047938830416'
@@ -313,7 +364,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
