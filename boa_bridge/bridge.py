@@ -117,6 +117,15 @@ class DiscordRead:
         g=self.guild()
         if path=='/v1/identity':
             u=self.fetch('/users/@me'); return {'id':u.get('id'),'username':u.get('username'),'bot':u.get('bot',False)}
+        if path=='/v1/ticket-nine':
+            cid='1587935884840403118';self.check_channel(g,cid)
+            channel=self.fetch('/channels/'+cid)
+            if channel.get('guild_id')!=g['id'] or channel.get('name')!='ticket-9' or channel.get('type')!=0:raise BridgeError(403,'Ticket identity mismatch')
+            rows=self.fetch('/channels/'+cid+'/messages',{'limit':15})
+            return [{'id':m['id'],'author':m.get('author',{}).get('username'),'content':m.get('content','')[:2500],
+                     'embeds':[{'title':e.get('title'),'description':(e.get('description') or '')[:2500],
+                                'fields':[{'name':f.get('name'),'value':(f.get('value') or '')[:1200]} for f in e.get('fields',[])[:12]]} for e in m.get('embeds',[])[:4]],
+                     'component_text':texts(m.get('components',[]))[:15]} for m in rows]
         if path=='/v1/server-safety':
             return safety_snapshot(self,g)
         if path=='/v1/onboarding-audit':
@@ -214,7 +223,7 @@ class DiscordRead:
 def one(p,k,default=''):
     return p.get(k,[default])[0]
 
-ROUTES={'/v1/server-safety','/v1/onboarding-audit','/v1/growth','/v1/recruitment-interest','/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
+ROUTES={'/v1/ticket-nine','/v1/server-safety','/v1/onboarding-audit','/v1/growth','/v1/recruitment-interest','/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
 
 # Immutable deployment allowlists. No arbitrary URL, role edits, deletes, DMs,
 # mass mentions, permissions changes, moderation, or cross-guild writes.
