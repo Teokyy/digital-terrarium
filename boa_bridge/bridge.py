@@ -268,19 +268,20 @@ class DiscordWrite:
             if len(png)!=1373367 or hashlib.sha256(png).hexdigest()!='10014d68faafc41ca4f8a4010b4f8944ed203d5e3a690cb86fee80f55be3588c':
                 raise BridgeError(403,'Avatar must match approved Pulpit artwork')
             with self.lock:
-                guilds=self.client.fetch('/users/@me/guilds',{'limit':200})
-                if not isinstance(guilds,list) or {x.get('id') for x in guilds}!={gid}:
-                    raise BridgeError(403,'Bot is not exclusive to the scoped guild')
-                before=self.client.fetch('/users/@me')
-                if before.get('id')!=self.bot_id or not before.get('bot'):raise BridgeError(403,'Bot identity changed')
-                if dry:return {'dry_run':True,'bot_id':self.bot_id,'username':before.get('username'),'avatar_before':before.get('avatar')}
-                if 'expected_avatar' not in body or before.get('avatar')!=body['expected_avatar']:
+                # Set the guild-specific avatar only, so no other servers are affected.
+                member_path='/guilds/'+gid+'/members/'+self.bot_id
+                before=self.client.fetch(member_path)
+                avatar=before.get('avatar')
+                user=before.get('user') or {}
+                if user.get('id')!=self.bot_id or not user.get('bot'):raise BridgeError(403,'Guild bot identity changed')
+                if dry:return {'dry_run':True,'bot_id':self.bot_id,'username':user.get('username'),'avatar_before':avatar,'scope':'guild'}
+                if 'expected_avatar' not in body or avatar!=body['expected_avatar']:
                     raise BridgeError(409,'Avatar changed since preview; inspect before retrying')
-                result=self.send('/users/@me','PATCH',{'avatar':'data:image/png;base64,'+raw})
-                after=self.client.fetch('/users/@me')
-                if result.get('id')!=self.bot_id or after.get('id')!=self.bot_id or not result.get('avatar') or result['avatar']!=after.get('avatar') or before.get('avatar')==after.get('avatar'):
+                result=self.send('/guilds/'+gid+'/members/@me','PATCH',{'avatar':'data:image/png;base64,'+raw})
+                after=self.client.fetch(member_path)
+                if (after.get('user') or {}).get('id')!=self.bot_id or not result.get('avatar') or result['avatar']!=after.get('avatar') or avatar==after.get('avatar'):
                     raise BridgeError(503,'Avatar verification incomplete')
-                return {'verified':True,'bot_id':self.bot_id,'avatar':after['avatar'],'username':after.get('username')}
+                return {'verified':True,'bot_id':self.bot_id,'avatar':after['avatar'],'username':user.get('username'),'scope':'guild'}
         if path=='/v1/write/server-safety':
             keys(body,{'dry_run'})
             with self.lock:
