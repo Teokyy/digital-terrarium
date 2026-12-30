@@ -115,6 +115,25 @@ class DiscordRead:
         g=self.guild()
         if path=='/v1/identity':
             u=self.fetch('/users/@me'); return {'id':u.get('id'),'username':u.get('username'),'bot':u.get('bot',False)}
+        if path=='/v1/news-sample':
+            cid=one(params,'channel')
+            if cid not in {'1578506280895512759','1578506419550818410'}: raise BridgeError(403,'News channel not allowlisted')
+            self.check_channel(g,cid)
+            rows=self.fetch('/channels/'+cid+'/messages',{'limit':min(25,max(1,int(one(params,'limit','15'))))})
+            def compact(m):
+                texts=[]; buttons=[]; media=0; colors=[]
+                def walk(nodes):
+                    nonlocal media
+                    for n in nodes:
+                        if n.get('type')==10: texts.append((n.get('content') or '')[:4000])
+                        if n.get('type')==2:buttons.append({'label':n.get('label'),'url':n.get('url')})
+                        if n.get('type') in (11,12,13):media+=1
+                        if n.get('type')==17:colors.append(n.get('accent_color'))
+                        walk(n.get('components',[]))
+                        if isinstance(n.get('accessory'),dict):walk([n['accessory']])
+                walk(m.get('components',[]))
+                return {'id':m['id'],'timestamp':m.get('timestamp'),'content':m.get('content','')[:4000],'components_text':texts,'buttons':buttons,'component_media':media,'colors':colors,'attachments':len(m.get('attachments',[])),'embeds':[{'title':e.get('title'),'description':(e.get('description') or '')[:4000],'color':e.get('color'),'url':e.get('url'),'image':bool(e.get('image')),'thumbnail':bool(e.get('thumbnail')),'fields':[{'name':f.get('name'),'value':(f.get('value') or '')[:2000]} for f in e.get('fields',[])[:20]]} for e in m.get('embeds',[])[:5]],'reactions':sum(r.get('count',0) for r in m.get('reactions',[]))}
+            return [compact(m) for m in rows]
         if path=='/v1/guide-source':
             cid=one(params,'channel')
             if cid not in {'1583791064026714213','1568700653864489231','1543070806139998229','1542917195502329967'}: raise BridgeError(403,'Guide source not allowlisted')
@@ -140,7 +159,7 @@ class DiscordRead:
 def one(p,k,default=''):
     return p.get(k,[default])[0]
 
-ROUTES={'/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
+ROUTES={'/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
 
 # Immutable deployment allowlists. No arbitrary URL, role edits, deletes, DMs,
 # mass mentions, permissions changes, moderation, or cross-guild writes.
