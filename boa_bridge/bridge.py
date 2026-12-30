@@ -402,6 +402,48 @@ class DiscordWrite:
                         item['state']='granted'
                     result.append(item)
             return {'dry_run':dry,'member':username,'bot_position':highest,'roles':result}
+        if path=='/v1/write/expand-recruitment':
+            keys(body,{'dry_run','expected_digest'})
+            cid='1543070807637360671';mid='1587876566778773605'
+            self.client.check_channel(g,cid)
+            if cid not in self.text_channels:raise BridgeError(403,'News channel not allowlisted')
+            path='/channels/'+cid+'/messages/'+mid
+            section=('## ЕЩЁ ОТКРЫТЫЕ ВАКАНСИИ 骨\n'
+                     '**WARDEN — модераторы.** Порядок в чатах и войсах, жалобы, соблюдение правил.\n'
+                     '**HELPER — помощники.** Встреча новичков, ответы на вопросы и помощь с навигацией.\n'
+                     '**TECH — техническая команда.** Боты, автоматизация, анти-рейд и поддержка сервера.\n'
+                     '**MEDIA — редакторы и дизайнеры.** Новости, оформление, анонсы и контент.\n'
+                     '**PR — продвижение.** Поиск партнёров, рекламы и коллабораций.\n'
+                     '**TOURNAMENT HOST — организаторы турниров.** Регламент, регистрации и проведение матчей.\n'
+                     '**DUNGEON MASTER — мастера НРИ.** Подготовка и проведение партий D&D и других настольных ролевых игр.\n\n'
+                     'Оплата работы обсуждается индивидуально в зависимости от задач и нагрузки. Доступы выдаются по результатам отбора.')
+            with self.lock:
+                original=self.client.fetch(path);components=original.get('components',[])
+                if len(components)!=1 or components[0].get('type')!=17 or not any('STAFF RECRUITMENT' in x for x in texts(components)):
+                    raise BridgeError(409,'Original recruitment card changed')
+                children=components[0].get('components',[])
+                if not children or any(n.get('type')!=10 for n in children):raise BridgeError(409,'Unexpected recruitment card layout')
+                before=texts(components);digest=hashlib.sha256(json.dumps(components,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+                already=section in before
+                wid=original.get('webhook_id');hook=None;own=original.get('author',{}).get('id')==self.bot_id
+                if isinstance(wid,str) and SNOWFLAKE.fullmatch(wid):
+                    w=self.client.fetch('/webhooks/'+wid);tok=w.get('token','')
+                    if w.get('id')==wid and w.get('channel_id')==cid and w.get('guild_id')==gid and re.fullmatch(r'[A-Za-z0-9_.-]{20,200}',tok):hook=tok
+                if not (hook or own or already):raise BridgeError(403,'Cannot edit the original recruitment card')
+                if not already:
+                    insert=next((i for i,n in enumerate(children) if i>0 and ('📩' in n.get('content','') or '<#1583591529451360389>' in n.get('content',''))),len(children))
+                    children.insert(insert,{'type':10,'content':section})
+                expected=texts(components)
+                if sum(map(len,expected))>3800:raise BridgeError(409,'Expanded card too long')
+                if dry:return {'dry_run':True,'id':mid,'expected_digest':digest,'before':before,'after':expected,'already_updated':already}
+                if body.get('expected_digest')!=digest:raise BridgeError(409,'Card changed since preview')
+                if not already:
+                    payload={'components':components,'allowed_mentions':{'parse':[]}}
+                    if hook:self.client._fetch('/webhooks/'+wid+'/'+hook+'/messages/'+mid,{'with_components':'true'},False,method='PATCH',payload=payload)
+                    else:self.send(path,'PATCH',payload)
+                check=self.client.fetch(path)
+                if check.get('id')!=mid or texts(check.get('components',[]))!=expected:raise BridgeError(503,'Recruitment card edit not verified; inspect before retrying')
+                return {'id':mid,'verified':True,'already_updated':already,'reaction_count':sum(r.get('count',0) for r in check.get('reactions',[]) if r.get('emoji',{}).get('name')=='📩'),'sections':expected}
         if path=='/v1/write/recruitment-card':
             keys(body,{'dry_run','sections'})
             cid='1543070807637360671'; tickets='1583591529451360389'
@@ -817,7 +859,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/operator-interview','/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/expand-recruitment','/v1/write/operator-interview','/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
