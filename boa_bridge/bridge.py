@@ -536,6 +536,46 @@ class DiscordWrite:
                 fresh=[c for c in self.client.channels(g) if c['type']==4];fresh.sort(key=lambda c:(c['position'],int(c['id'])))
                 actual=[c['id'] for c in fresh]
                 return {**output,'actual':actual,'verified':actual==new}
+        if path=='/v1/write/operator-interview':
+            keys(body,{'dry_run'})
+            cid='1543070840789401621';uid='866715727608414269';ticket='1587935884840403118'
+            self.client.check_channel(g,cid);self.client.check_channel(g,ticket)
+            ch=self.client.fetch('/channels/'+cid)
+            if ch.get('guild_id')!=gid or ch.get('parent_id')!='1543070838859898880' or ch.get('type')!=0:raise BridgeError(403,'Staff chat identity mismatch')
+            rs=self.client.fetch('/guilds/'+gid+'/roles')
+            byid={r['id']:r for r in rs}; view=1<<10; staff=(1<<3)|(1<<5)|(1<<13)|(1<<40)
+            ow=ch.get('permission_overwrites',[])
+            if not any(o.get('id')==gid and int(o.get('deny','0'))&view for o in ow):raise BridgeError(403,'Staff chat private access not established')
+            # Explicit channel view grants must be staff roles or owner/approved moderator only.
+            for o in ow:
+                if not int(o.get('allow','0'))&view:continue
+                oid=o.get('id')
+                if o.get('type')==0 and oid!=gid and (oid in POLL_STAFF_IDS or int(byid.get(oid,{}).get('permissions','0'))&staff):continue
+                if o.get('type')==1 and oid in (uid,g.get('owner_id'),self.bot_id):continue
+                raise BridgeError(403,'Staff channel has unexpected view grant')
+            member=self.client.fetch('/guilds/'+gid+'/members/'+uid)
+            if member.get('user',{}).get('id')!=uid or not set(member.get('roles',[]))&{'1543065513498779648','1568702986119807026'}:raise BridgeError(403,'Moderator role not verified')
+            # Verified private target; questions only, no candidate personal data or commitments.
+            content=f"""<@{uid}> По заявке на **Operator** в <#{ticket}>: предлагаю задать кандидату эти вопросы.
+
+1. На каких серверах ты работал и за что именно отвечал? Какой результат можешь привести?
+2. В какие дни и часы обычно можешь быть онлайн? Насколько стабильно получится уделять серверу 2–3 часа?
+3. Представь, что на сервере много новичков, но чат и войсы пустые. Что конкретно сделаешь за первые три дня?
+4. Как встретишь нового участника, который пока никого не знает? Приведи пример первого сообщения.
+5. Какие две регулярные активности предложишь BOA, чтобы люди возвращались без розыгрышей?
+6. Если в чате конфликт или провокация, как разберёшься и когда передашь ситуацию модератору?
+7. Готов ли начать с знакомства с командой и небольшой практической задачи без расширенных прав? Какие условия сотрудничества для тебя важны?
+
+Главное — конкретные примеры, инициативность и адекватная коммуникация. Не обещаем оплату или расширенные права до согласования с Яном."""
+            data={'content':content,'allowed_mentions':{'parse':[],'users':[uid]},'nonce':'operator-int9-exclusive','enforce_nonce':True}
+            if dry:return {'dry_run':True,'channel':cid,'target':uid,'private_staff_verified':True}
+            with self.lock:
+                rows=self.client.fetch('/channels/'+cid+'/messages',{'limit':50})
+                prior=next((m for m in rows if m.get('author',{}).get('id')==self.bot_id and m.get('content')==content),None)
+                sent=prior or self.send('/channels/'+cid+'/messages','POST',data)
+                check=self.client.fetch('/channels/'+cid+'/messages/'+sent['id'])
+                if check.get('content')!=content or check.get('author',{}).get('id')!=self.bot_id:raise BridgeError(503,'Interview guide verification incomplete')
+                return {'verified':True,'id':sent['id'],'channel':cid}
         if path=='/v1/write/polls-readonly':
             keys(body,{'dry_run'})
             cid='1568708976210743336'; self.client.check_channel(g,cid)
@@ -737,7 +777,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/operator-interview','/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
