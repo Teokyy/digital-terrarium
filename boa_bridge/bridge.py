@@ -116,7 +116,7 @@ class DiscordRead:
         if path=='/v1/identity':
             u=self.fetch('/users/@me'); return {'id':u.get('id'),'username':u.get('username'),'bot':u.get('bot',False)}
         if path=='/v1/recruitment-interest':
-            cid='1568701102398906510'; mid=sf(one(params,'message'))
+            cid='1543070807637360671'; mid=sf(one(params,'message'))
             self.check_channel(g,cid); m=self.fetch('/channels/'+cid+'/messages/'+mid)
             if not any('STAFF RECRUITMENT' in x for x in texts(m.get('components',[]))): raise BridgeError(403,'Not the recruitment announcement')
             rows=self.fetch('/channels/'+cid+'/messages/'+mid+'/reactions/'+urllib.parse.quote('📩',safe=''),{'limit':100})
@@ -205,9 +205,9 @@ class DiscordWrite:
         g=self.scope(); gid=g['id']; dry=body['dry_run']
         if path=='/v1/write/recruitment-card':
             keys(body,{'dry_run','sections'})
-            cid='1568701102398906510'; tickets='1583591529451360389'
+            cid='1543070807637360671'; tickets='1583591529451360389'
             self.client.check_channel(g,cid);self.client.check_channel(g,tickets)
-            if cid not in self.text_channels: raise BridgeError(403,'Announcements channel not allowlisted')
+            if cid not in self.text_channels: raise BridgeError(403,'News channel not allowlisted')
             sections=body.get('sections',[])
             if not isinstance(sections,list) or not 1<=len(sections)<=6: raise BridgeError(400,'Use 1-6 sections')
             sections=[bounded(x,1,1600) for x in sections]
@@ -227,16 +227,30 @@ class DiscordWrite:
                             wid=w_id;hook=tok;author=m.get('author',{}).get('username');accent=next((c.get('accent_color') for c in m.get('components',[]) if c.get('type')==17 and isinstance(c.get('accent_color'),int)),accent);break
                     except BridgeError:continue
                 if dry:return {'dry_run':True,'ticket_panels':ticket_info,'mode':'existing_webhook' if hook else 'dedicated_bot','author':author,'accent':accent,'already_sent':earlier.get('id') if earlier else None}
-                if earlier:return {'id':earlier['id'],'already_sent':True,'verified':True}
-                payload={'flags':32768,'components':[{'type':17,'accent_color':accent,'components':[{'type':10,'content':sec} for sec in sections]}],'allowed_mentions':{'parse':[]}}
-                if hook:sent=self.client._fetch('/webhooks/'+wid+'/'+hook,{'wait':'true','with_components':'true'},False,method='POST',payload=payload)
-                else:sent=self.send(base,'POST',payload)
+                if earlier:sent=earlier
+                else:
+                    payload={'flags':32768,'components':[{'type':17,'accent_color':accent,'components':[{'type':10,'content':sec} for sec in sections]}],'allowed_mentions':{'parse':[]}}
+                    if hook:sent=self.client._fetch('/webhooks/'+wid+'/'+hook,{'wait':'true','with_components':'true'},False,method='POST',payload=payload)
+                    else:sent=self.send(base,'POST',payload)
                 verify=self.client.fetch(base+'/'+sent['id'])
                 if not all(sec in texts(verify.get('components',[])) for sec in sections):raise BridgeError(503,'Card readback failed; do not retry before checking')
-                reaction_ok=False
-                try:self.send(base+'/'+sent['id']+'/reactions/'+urllib.parse.quote('📩',safe='')+'/@me','PUT',None);reaction_ok=True
-                except BridgeError:pass
-                return {'id':sent['id'],'verified':True,'already_sent':False,'author':verify.get('author',{}).get('username'),'reaction_seeded':reaction_ok}
+                reaction_ok=any(r.get('emoji',{}).get('name')=='📩' and r.get('me') for r in verify.get('reactions',[]))
+                if not earlier:
+                    try:self.send(base+'/'+sent['id']+'/reactions/'+urllib.parse.quote('📩',safe='')+'/@me','PUT',None);reaction_ok=True
+                    except BridgeError:pass
+                # Owner explicitly moved our own post from announcements to news. Only the exact redundant bot-authored card can be removed, after verification above.
+                old_cid='1568701102398906510'; old_mid='1587875919526371362'; old_path='/channels/'+old_cid+'/messages/'+old_mid
+                old=None; previous=[];removed=False
+                try:old=self.client.fetch(old_path)
+                except BridgeError as exc:
+                    if exc.status!=404:raise
+                if old and old.get('author',{}).get('id')==self.bot_id and all(sec in texts(old.get('components',[])) for sec in sections):
+                    self.client.check_channel(g,old_cid)
+                    users=self.client.fetch(old_path+'/reactions/'+urllib.parse.quote('📩',safe=''),{'limit':100})
+                    if len(users)>=100:raise BridgeError(503,'Old interest snapshot too large; old post kept')
+                    previous=[{'id':u['id'],'username':u.get('username')} for u in users if not u.get('bot')]
+                    self.send(old_path,'DELETE',None);removed=True
+                return {'id':sent['id'],'verified':True,'already_sent':bool(earlier),'author':verify.get('author',{}).get('username'),'reaction_seeded':reaction_ok,'old_removed':removed,'previous_interest':previous}
         if path=='/v1/write/refresh-giveaway':
             keys(body,{'dry_run'})
             cid='1585393294207221842'; mid='1585572846132920392'
