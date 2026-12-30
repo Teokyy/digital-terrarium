@@ -1,12 +1,14 @@
-"""Read-only Discord bridge, scoped to one explicitly configured guild.
-Uses only official bot-authenticated GET routes, never the Discord user token.
+"""Discord bridge, scoped to one explicitly configured guild and dedicated bot.
+Writes are separately authorized and allowlisted; no raw proxy or destructive routes.
 No external libraries. No token, message, or request-header logging.
 """
+import datetime as dt
 import hmac
 import json
 import os
 import re
 import time
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -27,16 +29,18 @@ class DiscordRead:
         if not (guild_id and SNOWFLAKE.fullmatch(guild_id)) and not (invite and INVITE.fullmatch(invite)):
             raise ValueError('Set BOA_GUILD_ID or BOA_INVITE_CODE')
 
-    def _fetch(self, path, query=None, auth=True):
+    def _fetch(self, path, query=None, auth=True, method="GET", payload=None):
         url = API + path + ('?' + urllib.parse.urlencode(query) if query else '')
         headers = {'User-Agent':'BOAReadBridge/1.0','Accept':'application/json'}
         if auth: headers['Authorization'] = 'Bot ' + self.token
-        req = urllib.request.Request(url, headers=headers, method='GET')
+        if payload is not None: headers['Content-Type']='application/json'
+        req = urllib.request.Request(url, headers=headers, method=method, data=json.dumps(payload).encode() if payload is not None else None)
         try:
             with urllib.request.urlopen(req, timeout=12) as result:
-                return json.load(result)
+                return None if result.status == 204 else json.load(result)
         except urllib.error.HTTPError as e:
             if e.code in (401,403): raise BridgeError(403, 'Discord bot lacks access or requested privileged intent') from None
+            if e.code == 400: raise BridgeError(400, 'Discord rejected request parameters') from None
             if e.code == 404: raise BridgeError(404, 'Discord resource not found') from None
             if e.code == 429: raise BridgeError(429, 'Discord rate limited this request; retry later') from None
             raise BridgeError(503, 'Discord API request failed') from None
@@ -109,6 +113,8 @@ class DiscordRead:
 
     def route(self,path,params):
         g=self.guild()
+        if path=='/v1/identity':
+            u=self.fetch('/users/@me'); return {'id':u.get('id'),'username':u.get('username'),'bot':u.get('bot',False)}
         if path=='/v1/guild': return {k:g.get(k) for k in ('id','name','approximate_member_count')}
         if path=='/v1/roles': return self.roles(g)
         if path=='/v1/channels': return self.channels(g)
@@ -121,9 +127,107 @@ class DiscordRead:
 def one(p,k,default=''):
     return p.get(k,[default])[0]
 
-ROUTES={'/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
+ROUTES={'/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
 
-def handler_factory(client, secret):
+# Immutable deployment allowlists. No arbitrary URL, role edits, deletes, DMs,
+# mass mentions, permissions changes, moderation, or cross-guild writes.
+class DiscordWrite:
+    def __init__(self, client, bot_id, text_channels, voice_channels, roles, send=None):
+        self.client=client
+        self.bot_id=bot_id
+        self.text_channels=set(text_channels)
+        self.voice_channels=set(voice_channels)
+        self.roles=set(roles)
+        self.send=send or (lambda path,method,payload: client._fetch(path,method=method,payload=payload))
+        self.lock=threading.Lock()
+
+    def scope(self):
+        g=self.client.guild()
+        u=self.client.fetch('/users/@me')
+        if not SNOWFLAKE.fullmatch(self.bot_id) or u.get('id')!=self.bot_id or u.get('bot') is not True:
+            raise BridgeError(403,'Dedicated bot identity did not match')
+        return g
+
+    def route(self,path,body):
+        if not isinstance(body,dict) or type(body.get('dry_run')) is not bool:
+            raise BridgeError(400,'Explicit dry_run true or false is required')
+        g=self.scope(); gid=g['id']; dry=body['dry_run']
+        if path=='/v1/write/message':
+            keys(body,{'dry_run','channel','content','nonce'})
+            cid=sf(body.get('channel')); content=bounded(body.get('content'),1,2000)
+            nonce=bounded(body.get('nonce'),1,25)
+            if not re.fullmatch(r'[A-Za-z0-9_-]+',nonce): raise BridgeError(400,'Invalid nonce')
+            if cid not in self.text_channels: raise BridgeError(403,'Channel not allowlisted')
+            self.client.check_channel(g,cid)
+            payload={'content':content,'allowed_mentions':{'parse':[]},'nonce':nonce,'enforce_nonce':True}
+            if dry: return {'dry_run':True,'channel':cid,'mass_mentions':False}
+            result=self.send('/channels/'+cid+'/messages','POST',payload)
+            return {'id':result['id'],'channel':cid}
+        if path=='/v1/write/event':
+            keys(body,{'dry_run','channel','name','description','start','end'})
+            cid=sf(body.get('channel')); name=bounded(body.get('name'),1,100)
+            if cid not in self.voice_channels: raise BridgeError(403,'Voice channel not allowlisted')
+            ch=next((x for x in self.client.channels(g) if x['id']==cid and x['type'] in (2,13)),None)
+            if ch is None: raise BridgeError(403,'Not a scoped voice/stage channel')
+            start=timestamp(body.get('start'))
+            if start<=dt.datetime.now(dt.timezone.utc): raise BridgeError(400,'Event must start in the future')
+            p={'name':name,'channel_id':cid,'privacy_level':2,'entity_type':2 if ch['type']==2 else 1,'scheduled_start_time':start.isoformat()}
+            if body.get('description') is not None: p['description']=bounded(body['description'],0,1000)
+            if body.get('end') is not None:
+                end=timestamp(body['end'])
+                if end<=start: raise BridgeError(400,'End must be after start')
+                p['scheduled_end_time']=end.isoformat()
+            with self.lock:
+                existing=self.client.fetch('/guilds/'+gid+'/scheduled-events')
+                if any(e.get('name')==name and e.get('channel_id')==cid and timestamp(e.get('scheduled_start_time'))==start and e.get('status') in (1,2) for e in existing):
+                    raise BridgeError(409,'Event with same name, channel and start already exists')
+                if dry: return {'dry_run':True,'name':name,'channel':cid,'start':start.isoformat()}
+                result=self.send('/guilds/'+gid+'/scheduled-events','POST',p)
+            return {'id':result['id'],'name':name}
+        if path=='/v1/write/role':
+            keys(body,{'dry_run','member','role'})
+            uid=sf(body.get('member')); rid=sf(body.get('role'))
+            if rid==gid or rid not in self.roles: raise BridgeError(403,'Role not allowlisted')
+            roles=self.client.fetch('/guilds/'+gid+'/roles')
+            role=next((r for r in roles if r['id']==rid),None)
+            if not role or role.get('managed') or int(role.get('permissions','-1'))!=0:
+                raise BridgeError(403,'Role is managed or carries guild permissions')
+            actor=self.client.fetch('/guilds/'+gid+'/members/'+self.bot_id)
+            actor_roles=set(actor.get('roles',()))
+            highest=max((r['position'] for r in roles if r['id'] in actor_roles),default=-1)
+            if role['position']>=highest: raise BridgeError(403,'Role above bot hierarchy')
+            member=self.client.fetch('/guilds/'+gid+'/members/'+uid)
+            if member.get('user',{}).get('bot') or member.get('user',{}).get('id')!=uid or uid==g.get('owner_id'):
+                raise BridgeError(403,'Member not eligible')
+            if rid in member.get('roles',()): return {'member':uid,'role':rid,'already_present':True,'dry_run':dry}
+            if dry: return {'dry_run':True,'member':uid,'role':rid}
+            self.send('/guilds/'+gid+'/members/'+uid+'/roles/'+rid,'PUT',None)
+            return {'member':uid,'role':rid,'granted':True}
+        raise BridgeError(404,'Unknown write route')
+
+def sf(v):
+    if not isinstance(v,str) or not SNOWFLAKE.fullmatch(v): raise BridgeError(400,'Invalid ID')
+    return v
+
+def keys(body,allowed):
+    if set(body)-allowed: raise BridgeError(400,'Unexpected request field')
+
+def bounded(value,minimum,maximum):
+    if not isinstance(value,str) or not minimum<=len(value)<=maximum or (minimum and not value.strip()):
+        raise BridgeError(400,'Invalid text length')
+    return value
+
+def timestamp(value):
+    if not isinstance(value,str): raise BridgeError(400,'Use ISO timestamp with timezone')
+    try:
+        t=dt.datetime.fromisoformat(value.replace('Z','+00:00'))
+        if t.tzinfo is None: raise ValueError()
+        return t.astimezone(dt.timezone.utc)
+    except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
+
+WRITE_ROUTES={'/v1/write/message','/v1/write/event','/v1/write/role'}
+
+def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args): pass
         def reply(self,status,data):
@@ -142,16 +246,35 @@ def handler_factory(client, secret):
             except BridgeError as e: self.reply(e.status,{'error':e.message})
             except (ValueError,TypeError): self.reply(400,{'error':'Invalid request parameters'})
             except Exception: self.reply(503,{'error':'Read bridge request failed'})
-        def do_POST(self): self.reply(405,{'error':'Read only'})
-        do_PUT=do_POST
-        do_DELETE=do_POST
-        do_PATCH=do_POST
+        def do_POST(self):
+            if not writer or self.path not in WRITE_ROUTES: return self.reply(405,{'error':'Route not enabled'})
+            if not write_secret or not hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+write_secret):
+                return self.reply(401,{'error':'Unauthorized'})
+            try:
+                if self.headers.get('Content-Type','').split(';')[0]!='application/json': raise BridgeError(415,'JSON required')
+                n=int(self.headers.get('Content-Length','0'))
+                if not 0<n<=16384: raise BridgeError(413,'Invalid request body size')
+                self.connection.settimeout(10)
+                data=writer.route(self.path,json.loads(self.rfile.read(n)))
+                self.reply(200,{'data':data})
+            except BridgeError as e: self.reply(e.status,{'error':e.message})
+            except (ValueError,TypeError): self.reply(400,{'error':'Invalid request parameters'})
+            except Exception: self.reply(503,{'error':'Request failed; verify state before retrying'})
+        def do_PUT(self): self.reply(405,{'error':'Method not allowed'})
+        do_DELETE=do_PUT
+        do_PATCH=do_PUT
     return Handler
 
 def main():
     token=os.environ['DISCORD_BOT_TOKEN']; secret=os.environ['BOA_BRIDGE_SECRET']
     if len(secret)<32: raise ValueError('Bridge credential must contain at least 32 characters')
     client=DiscordRead(token,os.getenv('BOA_GUILD_ID',''),os.getenv('BOA_INVITE_CODE',''),os.getenv('BOA_GUILD_NAME','BONES OF ADAM'))
-    ThreadingHTTPServer(('0.0.0.0',int(os.getenv('PORT','8080'))),handler_factory(client,secret)).serve_forever()
+    write_secret=os.getenv('BOA_WRITE_SECRET','')
+    writer=None
+    if write_secret:
+        if len(write_secret)<32 or hmac.compare_digest(write_secret,secret): raise ValueError('Separate strong write credential required')
+        writer=DiscordWrite(client,os.getenv('BOA_BOT_ID',''),
+            os.getenv('BOA_WRITE_TEXT_CHANNELS','').split(','),os.getenv('BOA_WRITE_VOICE_CHANNELS','').split(','),os.getenv('BOA_WRITE_ROLES','').split(','))
+    ThreadingHTTPServer(('0.0.0.0',int(os.getenv('PORT','8080'))),handler_factory(client,secret,writer,write_secret)).serve_forever()
 
 if __name__=='__main__': main()
