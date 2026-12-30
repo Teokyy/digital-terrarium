@@ -115,6 +115,30 @@ class DiscordRead:
         g=self.guild()
         if path=='/v1/identity':
             u=self.fetch('/users/@me'); return {'id':u.get('id'),'username':u.get('username'),'bot':u.get('bot',False)}
+        if path=='/v1/growth':
+            # Current human members grouped by local join date; no names or IDs returned.
+            tz=dt.timezone(dt.timedelta(hours=5)); now=dt.datetime.now(tz); cutoff=now.date()-dt.timedelta(days=59)
+            daily={}; humans=0; after='0'; pages=0
+            while True:
+                rows=self.fetch('/guilds/'+g['id']+'/members',{'limit':1000,'after':after});pages+=1
+                for m in rows:
+                    u=m.get('user',{})
+                    if not u.get('id') or u.get('bot'):continue
+                    humans+=1
+                    try:d=timestamp(m.get('joined_at')).astimezone(tz).date()
+                    except BridgeError:continue
+                    if d>=cutoff:daily[d.isoformat()]=daily.get(d.isoformat(),0)+1
+                if len(rows)<1000:break
+                if pages>=20:raise BridgeError(503,'Member analytics pagination exceeded')
+                nxt=rows[-1].get('user',{}).get('id')
+                if not nxt or nxt==after:raise BridgeError(503,'Member pagination stalled')
+                after=nxt
+            invite_error=None; invites=[]
+            try:
+                items=self.fetch('/guilds/'+g['id']+'/invites')
+                invites=[{'code':i.get('code'),'uses':i.get('uses'),'created_at':i.get('created_at'),'max_age':i.get('max_age'),'max_uses':i.get('max_uses'),'channel_id':(i.get('channel') or {}).get('id')} for i in items]
+            except BridgeError as e:invite_error=e.message
+            return {'human_members':humans,'joined_current_members_by_day':dict(sorted(daily.items())),'current_member_joins_last_14_dates':sum(v for k,v in daily.items() if k>=(now.date()-dt.timedelta(days=13)).isoformat()),'active_invites':invites,'invite_error':invite_error,'timezone':'UTC+05:00','note':'Current members only; active invite counts are cumulative, not historical attribution.'}
         if path=='/v1/recruitment-interest':
             cid='1543070807637360671'; mid=sf(one(params,'message'))
             self.check_channel(g,cid); m=self.fetch('/channels/'+cid+'/messages/'+mid)
@@ -166,7 +190,7 @@ class DiscordRead:
 def one(p,k,default=''):
     return p.get(k,[default])[0]
 
-ROUTES={'/v1/recruitment-interest','/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
+ROUTES={'/v1/growth','/v1/recruitment-interest','/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
 
 # Immutable deployment allowlists. No arbitrary URL, role edits, deletes, DMs,
 # mass mentions, permissions changes, moderation, or cross-guild writes.
