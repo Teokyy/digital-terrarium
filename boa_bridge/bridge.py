@@ -2,6 +2,8 @@
 Writes are separately authorized and allowlisted; no raw proxy or destructive routes.
 No external libraries. No token, message, or request-header logging.
 """
+import base64
+import hashlib
 import datetime as dt
 import hmac
 import json
@@ -256,6 +258,29 @@ class DiscordWrite:
         if not isinstance(body,dict) or type(body.get('dry_run')) is not bool:
             raise BridgeError(400,'Explicit dry_run true or false is required')
         g=self.scope(); gid=g['id']; dry=body['dry_run']
+        if path=='/v1/write/pulpit-avatar':
+            keys(body,{'dry_run','png_base64','expected_avatar'})
+            # Single exact user-approved original pet artwork, never arbitrary profile content.
+            raw=body.get('png_base64')
+            if not isinstance(raw,str) or len(raw)>1900000:raise BridgeError(400,'Invalid avatar payload')
+            try:png=base64.b64decode(raw,validate=True)
+            except ValueError:raise BridgeError(400,'Invalid avatar encoding') from None
+            if len(png)!=1373367 or hashlib.sha256(png).hexdigest()!='10014d68faafc41ca4f8a4010b4f8944ed203d5e3a690cb86fee80f55be3588c':
+                raise BridgeError(403,'Avatar must match approved Pulpit artwork')
+            with self.lock:
+                guilds=self.client.fetch('/users/@me/guilds',{'limit':200})
+                if not isinstance(guilds,list) or {x.get('id') for x in guilds}!={gid}:
+                    raise BridgeError(403,'Bot is not exclusive to the scoped guild')
+                before=self.client.fetch('/users/@me')
+                if before.get('id')!=self.bot_id or not before.get('bot'):raise BridgeError(403,'Bot identity changed')
+                if dry:return {'dry_run':True,'bot_id':self.bot_id,'username':before.get('username'),'avatar_before':before.get('avatar')}
+                if 'expected_avatar' not in body or before.get('avatar')!=body['expected_avatar']:
+                    raise BridgeError(409,'Avatar changed since preview; inspect before retrying')
+                result=self.send('/users/@me','PATCH',{'avatar':'data:image/png;base64,'+raw})
+                after=self.client.fetch('/users/@me')
+                if result.get('id')!=self.bot_id or after.get('id')!=self.bot_id or not result.get('avatar') or result['avatar']!=after.get('avatar') or before.get('avatar')==after.get('avatar'):
+                    raise BridgeError(503,'Avatar verification incomplete')
+                return {'verified':True,'bot_id':self.bot_id,'avatar':after['avatar'],'username':after.get('username')}
         if path=='/v1/write/server-safety':
             keys(body,{'dry_run'})
             with self.lock:
@@ -635,7 +660,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
@@ -663,7 +688,7 @@ def handler_factory(client, secret, writer=None, write_secret=None):
             try:
                 if self.headers.get('Content-Type','').split(';')[0]!='application/json': raise BridgeError(415,'JSON required')
                 n=int(self.headers.get('Content-Length','0'))
-                if not 0<n<=16384: raise BridgeError(413,'Invalid request body size')
+                if not 0<n<=(1901000 if self.path=='/v1/write/pulpit-avatar' else 16384): raise BridgeError(413,'Invalid request body size')
                 self.connection.settimeout(10)
                 data=writer.route(self.path,json.loads(self.rfile.read(n)))
                 self.reply(200,{'data':data})
