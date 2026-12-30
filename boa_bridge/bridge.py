@@ -203,6 +203,37 @@ class DiscordWrite:
         if not isinstance(body,dict) or type(body.get('dry_run')) is not bool:
             raise BridgeError(400,'Explicit dry_run true or false is required')
         g=self.scope(); gid=g['id']; dry=body['dry_run']
+        if path=='/v1/write/approved-staff':
+            keys(body,{'dry_run','target'})
+            assignments={'moderator':('866715727608414269','_exclusive44',['1543065513498779648','1568702986119807026']),'dungeon_master':('533307079545585674','superdrocher228',['1568781680414564502'])}
+            if body.get('target') not in assignments:raise BridgeError(403,'Staff assignment not explicitly allowlisted')
+            uid,username,targets=assignments[body['target']]
+            member=self.client.fetch('/guilds/'+gid+'/members/'+uid)
+            if member.get('user',{}).get('id')!=uid or member.get('user',{}).get('username')!=username or member.get('user',{}).get('bot'):
+                raise BridgeError(403,'Approved member identity mismatch')
+            roles=self.client.fetch('/guilds/'+gid+'/roles'); byid={r['id']:r for r in roles}
+            actor=self.client.fetch('/guilds/'+gid+'/members/'+self.bot_id)
+            actor_roles=set(actor.get('roles',[])); highest=max((r['position'] for r in roles if r['id'] in actor_roles),default=-1)
+            # Never grant roles that administer the server or grant other roles/webhooks.
+            prohibited=(1<<3)|(1<<5)|(1<<28)|(1<<29)
+            result=[]
+            with self.lock:
+                for rid in targets:
+                    r=byid.get(rid)
+                    if not r:raise BridgeError(403,'Approved role no longer exists')
+                    perms=int(r.get('permissions','-1'))
+                    state='already_present' if rid in member.get('roles',[]) else 'allowed'
+                    if state=='allowed':
+                        if r.get('managed') or perms<0 or perms&prohibited:state='blocked_permissions'
+                        elif r['position']>=highest:state='blocked_hierarchy'
+                    item={'id':rid,'name':r['name'],'position':r['position'],'permissions':str(perms),'state':state}
+                    if not dry and state=='allowed':
+                        self.send('/guilds/'+gid+'/members/'+uid+'/roles/'+rid,'PUT',None)
+                        check=self.client.fetch('/guilds/'+gid+'/members/'+uid)
+                        if rid not in check.get('roles',[]):raise BridgeError(503,'Role grant could not be verified')
+                        item['state']='granted'
+                    result.append(item)
+            return {'dry_run':dry,'member':username,'bot_position':highest,'roles':result}
         if path=='/v1/write/recruitment-card':
             keys(body,{'dry_run','sections'})
             cid='1543070807637360671'; tickets='1583591529451360389'
@@ -450,7 +481,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
