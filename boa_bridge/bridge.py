@@ -66,7 +66,7 @@ class DiscordRead:
         return [{'id':r['id'],'name':r['name'],'position':r.get('position')} for r in self.fetch('/guilds/'+g['id']+'/roles')]
 
     def channels(self,g):
-        return [{'id':c['id'],'name':c.get('name'),'type':c['type'],'parent_id':c.get('parent_id')} for c in self.fetch('/guilds/'+g['id']+'/channels')]
+        return [{'id':c['id'],'name':c.get('name'),'type':c['type'],'parent_id':c.get('parent_id'),'position':c.get('position')} for c in self.fetch('/guilds/'+g['id']+'/channels')]
 
     def member_roles(self,g,role_ids):
         allowed={r['id'] for r in self.roles(g)}
@@ -115,6 +115,19 @@ class DiscordRead:
         g=self.guild()
         if path=='/v1/identity':
             u=self.fetch('/users/@me'); return {'id':u.get('id'),'username':u.get('username'),'bot':u.get('bot',False)}
+        if path=='/v1/guide-source':
+            cid=one(params,'channel')
+            if cid not in {'1583791064026714213','1568700653864489231','1543070806139998229','1542917195502329967'}: raise BridgeError(403,'Guide source not allowlisted')
+            self.check_channel(g,cid)
+            pins=self.fetch('/channels/'+cid+'/messages/pins',{'limit':20})
+            rows=self.fetch('/channels/'+cid+'/messages',{'limit':10})
+            def compact(m):
+                return {'id':m['id'],'content':m.get('content','')[:4000],'pinned':m.get('pinned',False),'embeds':[{'title':e.get('title'),'description':(e.get('description') or '')[:4000],'fields':[{'name':f.get('name'),'value':(f.get('value') or '')[:1500]} for f in e.get('fields',[])[:20]]} for e in m.get('embeds',[])[:5]],'components':[{'label':c.get('label'),'custom_id':c.get('custom_id'),'options':[{'label':o.get('label'),'description':o.get('description')} for o in c.get('options',[])[:25]]} for row in m.get('components',[]) for c in row.get('components',[])][:30]}
+            return {'pins':[compact(x['message']) for x in pins.get('items',[])],'messages':[compact(m) for m in rows]}
+        if path=='/v1/owner':
+            uid=g.get('owner_id')
+            u=self.fetch('/guilds/'+g['id']+'/members/'+sf(uid)).get('user',{})
+            return {'id':uid,'username':u.get('username'),'global_name':u.get('global_name')}
         if path=='/v1/guild': return {k:g.get(k) for k in ('id','name','approximate_member_count')}
         if path=='/v1/roles': return self.roles(g)
         if path=='/v1/channels': return self.channels(g)
@@ -127,7 +140,7 @@ class DiscordRead:
 def one(p,k,default=''):
     return p.get(k,[default])[0]
 
-ROUTES={'/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
+ROUTES={'/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
 
 # Immutable deployment allowlists. No arbitrary URL, role edits, deletes, DMs,
 # mass mentions, permissions changes, moderation, or cross-guild writes.
@@ -152,6 +165,24 @@ class DiscordWrite:
         if not isinstance(body,dict) or type(body.get('dry_run')) is not bool:
             raise BridgeError(400,'Explicit dry_run true or false is required')
         g=self.scope(); gid=g['id']; dry=body['dry_run']
+        if path=='/v1/write/reorder-boa-categories':
+            keys(body,{'dry_run'})
+            # Specific owner-approved move only: Entertainment and Bot directly before Voice.
+            targets=['1568716560498163712','1568718073198809099']; anchor='1543070827346395188'
+            with self.lock:
+                rows=[c for c in self.client.channels(g) if c['type']==4]
+                if any(type(c.get('position')) is not int for c in rows): raise BridgeError(503,'Category positions unavailable')
+                rows.sort(key=lambda c:(c['position'],int(c['id'])))
+                old=[c['id'] for c in rows]
+                if not set(targets+[anchor])<=set(old): raise BridgeError(403,'Expected categories missing')
+                new=[x for x in old if x not in targets]; i=new.index(anchor); new[i:i]=targets
+                changes=[{'id':cid,'position':pos} for pos,cid in enumerate(new) if old!=new and rows[old.index(cid)]['position']!=pos]
+                output={'before':old,'after':new,'changes':changes,'dry_run':dry}
+                if dry or old==new:return output
+                self.send('/guilds/'+gid+'/channels','PATCH',changes)
+                fresh=[c for c in self.client.channels(g) if c['type']==4];fresh.sort(key=lambda c:(c['position'],int(c['id'])))
+                actual=[c['id'] for c in fresh]
+                return {**output,'actual':actual,'verified':actual==new}
         if path=='/v1/write/message':
             keys(body,{'dry_run','channel','content','nonce'})
             cid=sf(body.get('channel')); content=bounded(body.get('content'),1,2000)
@@ -225,7 +256,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
