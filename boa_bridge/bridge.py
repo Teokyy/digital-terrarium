@@ -527,6 +527,25 @@ class DiscordWrite:
                 fresh=[c for c in self.client.channels(g) if c['type']==4];fresh.sort(key=lambda c:(c['position'],int(c['id'])))
                 actual=[c['id'] for c in fresh]
                 return {**output,'actual':actual,'verified':actual==new}
+        if path=='/v1/write/polls-readonly':
+            keys(body,{'dry_run'})
+            cid='1568708976210743336'; self.client.check_channel(g,cid)
+            with self.lock:
+                channel=self.client.fetch('/channels/'+cid)
+                if channel.get('guild_id')!=gid or channel.get('name')!='╚📊-ᴘᴏʟʟs-文-骨' or channel.get('type')!=0:
+                    raise BridgeError(403,'Polls channel identity mismatch')
+                roles=self.client.fetch('/guilds/'+gid+'/roles')
+                original=channel.get('permission_overwrites',[])
+                patched,staff=polls_overwrites(gid,original,roles)
+                # Existing member-specific access or restrictions remain unchanged except
+                # posting grants to non-staff; no new membership or view rights.
+                if dry:return {'dry_run':True,'channel':cid,'before':original,'after':patched,'staff':staff}
+                if normalized_overwrites(original)!=normalized_overwrites(patched):
+                    self.send('/channels/'+cid,'PATCH',{'permission_overwrites':patched})
+                read=self.client.fetch('/channels/'+cid)
+                if normalized_overwrites(read.get('permission_overwrites',[]))!=normalized_overwrites(patched):
+                    raise BridgeError(503,'Polls permission verification incomplete; inspect before retrying')
+                return {'verified':True,'channel':cid,'staff':staff,'ordinary_posting':False,'view_and_reaction_bits_preserved':True}
         if path=='/v1/write/thanks-aether':
             keys(body,{'dry_run'})
             cid='1568708823198203964';mid='1586814651046559836';uid='1118999900466712607'
@@ -610,6 +629,35 @@ class DiscordWrite:
             return {'member':uid,'role':rid,'granted':True}
         raise BridgeError(404,'Unknown write route')
 
+# Restrict only posting-related capabilities in the existing polls channel.
+POLL_POST=(1<<11)|(1<<35)|(1<<36)|(1<<38)|(1<<49)
+POLL_STAFF_POST=(1<<11)|(1<<49)
+POLL_STAFF_IDS={'1543065511427047485','1543065513498779648','1543065515356983326','1543065516598362212','1568701235656130803','1568701381802459287','1568702986119807026','1568781680414564502'}
+def normalized_overwrites(rows):
+    return sorted((str(o['id']),int(o['type']),int(o.get('allow','0')),int(o.get('deny','0'))) for o in rows)
+
+def polls_overwrites(gid,original,roles):
+    lookup={r['id']:r for r in roles}
+    staff={rid:r['name'] for rid,r in lookup.items() if rid in POLL_STAFF_IDS and not r.get('managed')}
+    admins={r['id'] for r in roles if int(r.get('permissions','0'))&(1<<3)}
+    old={(o['id'],int(o['type'])):{'id':o['id'],'type':int(o['type']),'allow':str(o.get('allow','0')),'deny':str(o.get('deny','0'))} for o in original}
+    patched={k:dict(v) for k,v in old.items()}
+    def modify(key,allow_bits=0,deny_bits=0,clear_allow=0):
+        o=patched.setdefault(key,{'id':key[0],'type':key[1],'allow':'0','deny':'0'})
+        o['allow']=str((int(o['allow'])&~(deny_bits|clear_allow))|allow_bits)
+        o['deny']=str((int(o['deny'])&~allow_bits)|deny_bits)
+    modify((gid,0),deny_bits=POLL_POST)
+    # An allowed role or member overwrite outweighs @everyone deny.
+    # Strip ordinary posting grants, without affecting view, history, reactions or unrelated bits.
+    for key,o in old.items():
+        rid,typ=key
+        if key==(gid,0):continue
+        if typ==0 and (rid in staff or rid in admins):continue
+        if int(o['allow'])&POLL_POST:modify(key,clear_allow=POLL_POST)
+    for rid in staff:
+        if rid not in admins:modify((rid,0),allow_bits=POLL_STAFF_POST)
+    return list(patched.values()),staff
+
 BOA_DESCRIPTION='BONES OF ADAM 骨 — русскоязычное игровое сообщество. Собирай пати, общайся в войсах, участвуй в турнирах, D&D и совместных просмотрах. Новости игр и аниме, стримеры и мероприятия. Найди свою компанию.'
 BOA_MOD_LOG='1543070845373649090'
 
@@ -680,7 +728,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
