@@ -165,6 +165,63 @@ class DiscordWrite:
         if not isinstance(body,dict) or type(body.get('dry_run')) is not bool:
             raise BridgeError(400,'Explicit dry_run true or false is required')
         g=self.scope(); gid=g['id']; dry=body['dry_run']
+        if path=='/v1/write/repair-navigator':
+            keys(body,{'dry_run','sections'})
+            cid='1568700653864489231'; original_id='1568770726629216327'; own_id='1587864047938830416'
+            sections=body.get('sections')
+            if not isinstance(sections,list) or not 1<=len(sections)<=5: raise BridgeError(400,'Use 1-5 sections')
+            sections=[bounded(x,1,1600) for x in sections]
+            if sum(map(len,sections))>3500: raise BridgeError(400,'Guide too long')
+            self.client.check_channel(g,cid)
+            if cid not in self.text_channels: raise BridgeError(403,'Navigator not allowlisted')
+            base='/channels/'+cid+'/messages/'
+            with self.lock:
+                original=self.client.fetch(base+original_id)
+                own=None
+                try: own=self.client.fetch(base+own_id)
+                except BridgeError as exc:
+                    if exc.status!=404: raise
+                if own and own.get('author',{}).get('id')!=self.bot_id: raise BridgeError(403,'New guide not authored by dedicated bot')
+                components=original.get('components',[])
+                nodes=[]
+                def flatten(cs):
+                    for c in cs:
+                        if c.get('type')==10: nodes.append(c)
+                        flatten(c.get('components',[]))
+                flatten(components)
+                accent=next((x.get('accent_color') for x in components if x.get('type')==17 and isinstance(x.get('accent_color'),int)),0x992d22)
+                already=all(any(node.get('content')==sec for node in nodes) for sec in sections)
+                hook=None; wid=original.get('webhook_id')
+                if isinstance(wid,str) and SNOWFLAKE.fullmatch(wid) and len(components)==1 and components[0].get('type')==17:
+                    try:
+                        candidate=self.client.fetch('/webhooks/'+wid)
+                        tok=candidate.get('token','')
+                        if candidate.get('id')==wid and candidate.get('channel_id')==cid and candidate.get('guild_id')==gid and re.fullmatch(r'[A-Za-z0-9_.-]{20,200}',tok): hook=tok
+                    except BridgeError: pass
+                # If old card belongs to a usable incoming webhook, update it in place.
+                if hook is not None or already:
+                    if dry: return {'dry_run':True,'mode':'original_card','accent_color':accent,'already_updated':already,'original_components':len(nodes),'remove_own_duplicate_after_verify':bool(own)}
+                    if not already:
+                        present={c['id'] for c in self.client.channels(g)}
+                        for node in nodes:
+                            lines=node.get('content','').splitlines()
+                            node['content']='\n'.join(line for line in lines if not ('рейтинг активных участников сервера' in line and any(x not in present for x in re.findall(r'<#(\d+)>',line))))
+                        components[0]['components'].extend({'type':10,'content':sec} for sec in sections)
+                        self.client._fetch('/webhooks/'+wid+'/'+hook+'/messages/'+original_id,{'with_components':'true'},False,method='PATCH',payload={'components':components,'allowed_mentions':{'parse':[]}})
+                    check=self.client.fetch(base+original_id);nodes.clear();flatten(check.get('components',[]))
+                    if not all(any(node.get('content')==sec for node in nodes) for sec in sections): raise BridgeError(503,'Original card update not verified; duplicate kept')
+                    if own: self.send(base+own_id,'DELETE',None)
+                    return {'mode':'original_card','id':original_id,'verified':True,'duplicate_removed':bool(own)}
+                # Other bot messages cannot be edited. Restyle only our own original post.
+                if own is None: raise BridgeError(404,'Own navigator update not found')
+                if dry: return {'dry_run':True,'mode':'own_card','accent_color':accent}
+                description='\n\n'.join(sections)
+                payload={'content':'','embeds':[{'color':accent,'description':description}],'allowed_mentions':{'parse':[]}}
+                self.send(base+own_id,'PATCH',payload)
+                check=self.client.fetch(base+own_id)
+                ok=any(e.get('color')==accent and e.get('description')==description for e in check.get('embeds',[])) and not check.get('content')
+                if not ok: raise BridgeError(503,'Card styling was not verified')
+                return {'mode':'own_card','id':own_id,'verified':True,'duplicate_removed':False}
         if path=='/v1/write/reorder-boa-categories':
             keys(body,{'dry_run'})
             # Specific owner-approved move only: Entertainment and Bot directly before Voice.
@@ -256,7 +313,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
