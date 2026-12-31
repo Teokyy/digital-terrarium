@@ -143,6 +143,24 @@ class DiscordRead:
                      'embeds':[{'title':e.get('title'),'description':(e.get('description') or '')[:2500],
                                 'fields':[{'name':f.get('name'),'value':(f.get('value') or '')[:1200]} for f in e.get('fields',[])[:12]]} for e in m.get('embeds',[])[:4]],
                      'component_text':texts(m.get('components',[]))[:15]} for m in rows]
+        if path=='/v1/stream-announcement-audit':
+            cid='1568701102398906510'
+            self.check_channel(g,cid)
+            hooks=self.fetch('/channels/'+cid+'/webhooks')
+            rows=self.fetch('/channels/'+cid+'/messages',{'limit':100})
+            def compact(m):
+                return {'id':m['id'],'timestamp':m.get('timestamp'),'author':m.get('author',{}).get('username'),'webhook_id':m.get('webhook_id'),
+                        'mentions_roles':m.get('mention_roles',[]),'content':(m.get('content') or '')[:500],
+                        'embeds':[{'title':e.get('title'),'url':e.get('url'),'provider':e.get('provider',{}).get('name'),'footer':e.get('footer',{}).get('text')} for e in m.get('embeds',[])[:3]],
+                        'components':texts(m.get('components',[]))[:5]}
+            result={'webhooks':[{'id':w['id'],'name':w.get('name'),'type':w.get('type'),'application_id':w.get('application_id'),
+                'creator':(w.get('user') or {}).get('username'),'creator_bot':(w.get('user') or {}).get('bot',False)} for w in hooks if w.get('channel_id')==cid and w.get('guild_id')==g['id']],
+                'messages':[compact(m) for m in rows]}
+            try:
+                integ=self.fetch('/guilds/'+g['id']+'/integrations')
+                result['integrations']=[{'name':i.get('name'),'type':i.get('type'),'enabled':i.get('enabled'),'application':(i.get('application') or {}).get('name'),'account_name':(i.get('account') or {}).get('name')} for i in integ]
+            except BridgeError:result['integrations']=None
+            return result
         if path=='/v1/antinuke-status':
             return anti_nuke_snapshot(self,g)
         if path=='/v1/server-safety':
@@ -265,7 +283,7 @@ def direct_bot_replies(rows,bot_id,since):
 def one(p,k,default=''):
     return p.get(k,[default])[0]
 
-ROUTES={'/v1/antinuke-status','/v1/bot-inbox','/v1/ticket-nine','/v1/server-safety','/v1/onboarding-audit','/v1/growth','/v1/recruitment-interest','/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
+ROUTES={'/v1/stream-announcement-audit','/v1/antinuke-status','/v1/bot-inbox','/v1/ticket-nine','/v1/server-safety','/v1/onboarding-audit','/v1/growth','/v1/recruitment-interest','/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
 
 # Immutable deployment allowlists. No arbitrary URL, role edits, deletes, DMs,
 # mass mentions, permissions changes, moderation, or cross-guild writes.
