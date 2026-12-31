@@ -775,6 +775,40 @@ class DiscordWrite:
                 fresh=[c for c in self.client.channels(g) if c['type']==4];fresh.sort(key=lambda c:(c['position'],int(c['id'])))
                 actual=[c['id'] for c in fresh]
                 return {**output,'actual':actual,'verified':actual==new}
+        if path=='/v1/write/staff-operator-checkin':
+            keys(body,{'dry_run','candidate','content','nonce'})
+            # Exact owner-authorized staff-only check-in; no generic access or role mutations.
+            cid='1543070840789401621';uid='866715727608414269';candidate=sf(body.get('candidate'))
+            self.client.check_channel(g,cid)
+            ch=self.client.fetch('/channels/'+cid)
+            if ch.get('guild_id')!=gid or ch.get('parent_id')!='1543070838859898880' or ch.get('type')!=0:raise BridgeError(403,'Staff chat identity mismatch')
+            byid={r['id']:r for r in self.client.fetch('/guilds/'+gid+'/roles')};view=1<<10;staff=(1<<3)|(1<<5)|(1<<13)|(1<<40)
+            ow=ch.get('permission_overwrites',[])
+            if not any(o.get('id')==gid and int(o.get('deny','0'))&view for o in ow):raise BridgeError(403,'Staff chat private access not established')
+            for o in ow:
+                if not int(o.get('allow','0'))&view:continue
+                oid=o.get('id')
+                if o.get('type')==0 and oid!=gid and (oid in POLL_STAFF_IDS or int(byid.get(oid,{}).get('permissions','0'))&staff):continue
+                if o.get('type')==1 and oid in (uid,g.get('owner_id'),self.bot_id):continue
+                raise BridgeError(403,'Staff channel has unexpected view grant')
+            member=self.client.fetch('/guilds/'+gid+'/members/'+uid)
+            if member.get('user',{}).get('id')!=uid or not set(member.get('roles',[]))&{'1543065513498779648','1568702986119807026'}:raise BridgeError(403,'Moderator role not verified')
+            novice=self.client.fetch('/guilds/'+gid+'/members/'+candidate)
+            if novice.get('user',{}).get('id')!=candidate or '1568701235656130803' not in novice.get('roles',[]):raise BridgeError(409,'Operator role not verified')
+            text=bounded(body.get('content'),1,1500)
+            if re.search(r'<[@#]|@everyone|@here',text,re.I):raise BridgeError(400,'Only verified moderator mention allowed')
+            nonce=bounded(body.get('nonce'),1,25)
+            if not re.fullmatch(r'[A-Za-z0-9_-]+',nonce):raise BridgeError(400,'Invalid nonce')
+            content=f'<@{uid}> '+text
+            payload={'content':content,'allowed_mentions':{'parse':[],'users':[uid]},'nonce':nonce,'enforce_nonce':True}
+            if dry:return {'dry_run':True,'channel':cid,'target':uid,'private_staff_verified':True,'role_verified':True,'content':content}
+            with self.lock:
+                rows=self.client.fetch('/channels/'+cid+'/messages',{'limit':50})
+                prior=next((m for m in rows if m.get('author',{}).get('id')==self.bot_id and m.get('content')==content),None)
+                sent=prior or self.send('/channels/'+cid+'/messages','POST',payload)
+                check=self.client.fetch('/channels/'+cid+'/messages/'+sent['id'])
+                if check.get('content')!=content or check.get('author',{}).get('id')!=self.bot_id:raise BridgeError(503,'Staff message verification incomplete')
+                return {'verified':True,'id':sent['id'],'channel':cid}
         if path=='/v1/write/operator-interview':
             keys(body,{'dry_run'})
             cid='1543070840789401621';uid='866715727608414269';ticket='1587935884840403118'
@@ -1016,7 +1050,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/terrarium-command-guard','/v1/write/terrarium-guide','/v1/write/game-onboarding','/v1/write/game-role-guide','/v1/write/expand-recruitment','/v1/write/operator-interview','/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/staff-operator-checkin','/v1/write/terrarium-command-guard','/v1/write/terrarium-guide','/v1/write/game-onboarding','/v1/write/game-role-guide','/v1/write/expand-recruitment','/v1/write/operator-interview','/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
