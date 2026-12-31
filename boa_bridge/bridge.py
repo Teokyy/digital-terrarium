@@ -404,6 +404,26 @@ class DiscordWrite:
                         item['state']='granted'
                     result.append(item)
             return {'dry_run':dry,'member':username,'bot_position':highest,'roles':result}
+        if path=='/v1/write/terrarium-command-guard':
+            keys(body,{'dry_run'})
+            if gid!='1542916735613673482' or self.bot_id!='1543059170717343764':raise BridgeError(403,'Terrarium guard scope mismatch')
+            # Temporary native message filter until the existing live world can be backed up.
+            # Read-only and personal adoption commands deliberately unaffected; no timeouts.
+            name='BOA · Terrarium: защита управления'
+            patterns=[r'(?i)^!(?:reset|god|tick|remove|add|rename|job|order|say|pause|resume)(?:\s|$)',r'(?i)^!directive\s+\S']
+            base='/guilds/'+gid+'/auto-moderation/rules'
+            payload={'name':name,'event_type':1,'trigger_type':1,'trigger_metadata':{'regex_patterns':patterns},'actions':[{'type':1,'metadata':{'custom_message':'Команды управления Terrarium доступны администрации. Опека и просмотр мира по-прежнему доступны всем.'}}],'enabled':True,'exempt_roles':[],'exempt_channels':[]}
+            with self.lock:
+                before=self.client.fetch(base);same=[r for r in before if r.get('name')==name]
+                def matches(r):
+                    return r.get('trigger_type')==1 and r.get('event_type')==1 and r.get('enabled') is True and r.get('trigger_metadata',{}).get('regex_patterns')==patterns and [a.get('type') for a in r.get('actions',[])]==[1] and not r.get('exempt_roles') and not r.get('exempt_channels')
+                if len(same)>1 or same and not matches(same[0]):raise BridgeError(409,'Existing Terrarium rule was changed; no action taken')
+                if not same and sum(r.get('trigger_type')==1 for r in before)>=6:raise BridgeError(409,'No free keyword-rule slot')
+                if dry:return {'dry_run':True,'rule_exists':bool(same),'patterns':patterns,'actions':['block_message'],'no_timeouts':True}
+                result=same[0] if same else self.send(base,'POST',payload)
+                check=self.client.fetch(base);rule=next((r for r in check if r.get('id')==result.get('id')),None)
+                if not rule or not matches(rule):raise BridgeError(503,'Terrarium guard readback failed; do not retry blindly')
+                return {'verified':True,'rule_id':rule['id'],'enabled':True,'already_present':bool(same),'admin_exempt_native':True,'no_timeouts':True}
         if path=='/v1/write/terrarium-guide':
             keys(body,{'dry_run'})
             cid='1583791064026714213';source_id='1583792905565511845'
@@ -978,7 +998,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/terrarium-guide','/v1/write/game-onboarding','/v1/write/game-role-guide','/v1/write/expand-recruitment','/v1/write/operator-interview','/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/terrarium-command-guard','/v1/write/terrarium-guide','/v1/write/game-onboarding','/v1/write/game-role-guide','/v1/write/expand-recruitment','/v1/write/operator-interview','/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
