@@ -143,6 +143,8 @@ class DiscordRead:
                      'embeds':[{'title':e.get('title'),'description':(e.get('description') or '')[:2500],
                                 'fields':[{'name':f.get('name'),'value':(f.get('value') or '')[:1200]} for f in e.get('fields',[])[:12]]} for e in m.get('embeds',[])[:4]],
                      'component_text':texts(m.get('components',[]))[:15]} for m in rows]
+        if path=='/v1/antinuke-status':
+            return anti_nuke_snapshot(self,g)
         if path=='/v1/server-safety':
             return safety_snapshot(self,g)
         if path=='/v1/onboarding-audit':
@@ -263,7 +265,7 @@ def direct_bot_replies(rows,bot_id,since):
 def one(p,k,default=''):
     return p.get(k,[default])[0]
 
-ROUTES={'/v1/bot-inbox','/v1/ticket-nine','/v1/server-safety','/v1/onboarding-audit','/v1/growth','/v1/recruitment-interest','/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
+ROUTES={'/v1/antinuke-status','/v1/bot-inbox','/v1/ticket-nine','/v1/server-safety','/v1/onboarding-audit','/v1/growth','/v1/recruitment-interest','/v1/news-sample','/v1/guide-source','/v1/owner','/v1/identity','/v1/guild','/v1/roles','/v1/channels','/v1/role-members','/v1/events','/v1/messages','/v1/reactions'}
 
 # Immutable deployment allowlists. No arbitrary URL, role edits, deletes, DMs,
 # mass mentions, permissions changes, moderation, or cross-guild writes.
@@ -402,6 +404,44 @@ class DiscordWrite:
                         item['state']='granted'
                     result.append(item)
             return {'dry_run':dry,'member':username,'bot_position':highest,'roles':result}
+        if path=='/v1/write/terrarium-guide':
+            keys(body,{'dry_run'})
+            cid='1583791064026714213';source_id='1583792905565511845'
+            self.client.check_channel(g,cid);base='/channels/'+cid+'/messages'
+            original=self.client.fetch(base+'/'+source_id)
+            source=original.get('content','')
+            if original.get('id')!=source_id or not original.get('pinned') or not all(cmd in source for cmd in ('!list','!adopt','!my','!unadopt','!bio','!tree','!status','!chronicle','https://digital-terrarium-production.up.railway.app/')):
+                raise BridgeError(409,'Terrarium command reference changed')
+            sections=[
+                '## 🌿 TERRARIUM · С ЧЕГО НАЧАТЬ 骨\n'
+                '**Это живой мир, а не просто коллекция питомцев.** Жители колонии самостоятельно живут, работают, знакомятся, строят отношения и переживают события. Ты можешь наблюдать за ними и стать опекуном одного жителя. Не нужно постоянно сидеть в чате или фармить сообщения.',
+                '## 1. ВЫБЕРИ ПОДОПЕЧНОГО\n'
+                '• Напиши `!list` в этом канале. Бот покажет жителей и их параметры.\n'
+                '• Найди того, кто тебе понравился, и напиши `!adopt <имя или ID>`. Например, `!adopt pawn_1`, если такой житель есть в списке.\n'
+                '• Через `!my` следи за своим подопечным. При опеке бот отправляет уведомления.\n'
+                '• Если захочешь отказаться от опеки, используй `!unadopt`.',
+                '## 2. СЛЕДИ ЗА ИСТОРИЕЙ\n'
+                '`!bio <имя или ID>` — биография жителя.\n'
+                '`!tree` — отношения и семейное древо.\n'
+                '`!status` — состояние колонии.\n'
+                '`!chronicle` — летопись событий.\n'
+                'Делись историями своих подопечных и обсуждай происходящее с другими участниками.\n\n'
+                '**[Открыть живой мир](https://digital-terrarium-production.up.railway.app/)** · [Полный справочник команд](https://discord.com/channels/1542916735613673482/1583791064026714213/1583792905565511845)'
+            ]
+            with self.lock:
+                pins=self.client.fetch(base+'/pins',{'limit':50})
+                rows=self.client.fetch(base,{'limit':50})
+                candidates=[x['message'] for x in pins.get('items',[])]+rows
+                prior=next((m for m in candidates if m.get('author',{}).get('id')==self.bot_id and all(sec in texts(m.get('components',[])) for sec in sections)),None)
+                if dry:return {'dry_run':True,'channel':cid,'source':source_id,'already_sent':prior.get('id') if prior else None,'sections':sections}
+                sent=prior or self.send(base,'POST',{'flags':32768,'components':[{'type':17,'accent_color':0x800000,'components':[{'type':10,'content':sec} for sec in sections]}],'allowed_mentions':{'parse':[]},'nonce':'boa-terrarium-guide-v1','enforce_nonce':True})
+                mid=sf(sent['id']);check=self.client.fetch(base+'/'+mid)
+                if not all(sec in texts(check.get('components',[])) for sec in sections) or check.get('author',{}).get('id')!=self.bot_id:raise BridgeError(503,'Guide not verified; inspect before retrying')
+                if not check.get('pinned'):
+                    try:self.send(base+'/pins/'+mid,'PUT',None)
+                    except BridgeError:pass
+                check=self.client.fetch(base+'/'+mid)
+                return {'verified':True,'channel':cid,'id':mid,'pinned':bool(check.get('pinned')),'original_reference_preserved':True}
         if path=='/v1/write/game-onboarding':
             keys(body,{'dry_run','expected_digest'})
             path='/guilds/'+gid+'/onboarding'
@@ -938,7 +978,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/game-onboarding','/v1/write/game-role-guide','/v1/write/expand-recruitment','/v1/write/operator-interview','/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/terrarium-guide','/v1/write/game-onboarding','/v1/write/game-role-guide','/v1/write/expand-recruitment','/v1/write/operator-interview','/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
@@ -1025,6 +1065,165 @@ def winter_worker(writer):
         remaining=(WINTER_END-dt.datetime.now(dt.timezone.utc)).total_seconds()
         time.sleep(max(0,min(120,remaining)))
 
+# Scoped anti-nuke protection: no arbitrary moderation API, no bans/unbans.
+# A confirmed burst by a human moderator can suspend only the two known
+# moderation roles, never owner/director, bots, or unrelated member roles.
+ANTI_GUILD='1542916735613673482'
+ANTI_BOT='1543059170717343764'
+ANTI_MOD_ROLES={'1568702986119807026','1543065513498779648'}
+ANTI_EXEMPT_ROLES={'1543065516598362212','1543065515356983326'}
+ANTI_BAN=1<<2
+ANTI_ADMIN=1<<3
+ANTI_MANAGE_ROLES=1<<28
+ANTI_VIEW_AUDIT=1<<7
+ANTI_THRESHOLD=4
+ANTI_WINDOW=30
+ANTI_POLL=5
+ANTI_HEALTH={'enabled':False,'last_ok':None,'last_error':None,'incidents':0}
+DISCORD_EPOCH=1420070400000
+
+def snowflake_seconds(s):
+    if not isinstance(s,str) or not SNOWFLAKE.fullmatch(s):return None
+    return ((int(s)>>22)+DISCORD_EPOCH)/1000
+
+def private_mod_log(gid,channels,roles):
+    log=next((c for c in channels if c.get('id')==BOA_MOD_LOG and c.get('type')==0),None)
+    rmap={r['id']:int(r.get('permissions','0')) for r in roles}
+    ow=log.get('permission_overwrites',[]) if log else []
+    staff=(1<<3)|(1<<5)|(1<<13)|(1<<40);view=1<<10
+    return bool(log and any(o.get('id')==gid and int(o.get('deny','0'))&view for o in ow)
+            and all(o.get('type')==0 and o.get('id')!=gid and rmap.get(o.get('id'),0)&staff
+                    for o in ow if int(o.get('allow','0'))&view))
+
+def anti_nuke_snapshot(client,g):
+    if g.get('id')!=ANTI_GUILD:raise BridgeError(403,'Anti-nuke guild scope mismatch')
+    base='/guilds/'+ANTI_GUILD
+    bot=client.fetch('/users/@me')
+    if bot.get('id')!=ANTI_BOT or not bot.get('bot'):raise BridgeError(403,'Anti-nuke bot scope mismatch')
+    roles=client.fetch(base+'/roles');lookup={r['id']:r for r in roles}
+    member=client.fetch(base+'/members/'+ANTI_BOT)
+    if member.get('user',{}).get('id')!=ANTI_BOT:raise BridgeError(403,'Anti-nuke member scope mismatch')
+    br=[lookup[r] for r in member.get('roles',()) if r in lookup]
+    top=max((r['position'] for r in br),default=-1)
+    permissions=int(lookup.get(ANTI_GUILD,{}).get('permissions','0'))
+    for r in br:permissions|=int(r.get('permissions','0'))
+    audit_ok=False
+    try:
+        log=client.fetch(base+'/audit-logs',{'action_type':22,'limit':1})
+        audit_ok=isinstance(log.get('audit_log_entries'),list)
+    except BridgeError:pass
+    private=private_mod_log(ANTI_GUILD,client.fetch(base+'/channels'),roles)
+    return {'worker':dict(ANTI_HEALTH),'audit_access':audit_ok,'private_mod_log':private,
+            'manage_roles':bool(permissions&(ANTI_MANAGE_ROLES|ANTI_ADMIN)),'bot_top_position':top,
+            'bot_top_roles':[r['name'] for r in br if r['position']==top],
+            'mod_roles':[{'id':r['id'],'name':r['name'],'position':r['position'],
+                          'ban_or_admin':bool(int(r.get('permissions','0'))&(ANTI_BAN|ANTI_ADMIN)),
+                          'manageable':not r.get('managed') and r['position']<top and bool(permissions&(ANTI_MANAGE_ROLES|ANTI_ADMIN))}
+                         for r in roles if r['id'] in ANTI_MOD_ROLES],
+            'threshold':ANTI_THRESHOLD,'window_seconds':ANTI_WINDOW,'poll_seconds':ANTI_POLL}
+
+def anti_bursts(entries,now,started):
+    # Audit log attributes the action; count distinct target IDs, never free text.
+    groups={}
+    for e in entries:
+        uid=e.get('user_id');target=e.get('target_id');stamp=snowflake_seconds(e.get('id'))
+        if e.get('action_type')!=22 or stamp is None or stamp<max(started,now-ANTI_WINDOW) or stamp>now+5:continue
+        if not isinstance(uid,str) or not SNOWFLAKE.fullmatch(uid) or uid==ANTI_BOT:continue
+        if not isinstance(target,str) or not SNOWFLAKE.fullmatch(target):continue
+        groups.setdefault(uid,{})[target]=e['id']
+    return {uid:targets for uid,targets in groups.items() if len(targets)>=ANTI_THRESHOLD}
+
+def anti_removal_plan(roles,bot_member,target,uid,owner):
+    lookup={r['id']:r for r in roles}
+    if uid==owner or uid==ANTI_BOT or target.get('user',{}).get('id')!=uid or target.get('user',{}).get('bot'):
+        return [],'protected_account'
+    tr=set(target.get('roles',()))
+    if tr&ANTI_EXEMPT_ROLES:return [],'protected_leadership'
+    actor_roles=set(bot_member.get('roles',()))
+    if not tr<=set(lookup) or not actor_roles<=set(lookup):return [],'role_state_changed'
+    highest=max((lookup[r]['position'] for r in actor_roles),default=-1)
+    target_top=max((lookup[r]['position'] for r in tr),default=0)
+    actor_perms=int(lookup.get(ANTI_GUILD,{}).get('permissions','0'))
+    for rid in actor_roles:actor_perms|=int(lookup[rid].get('permissions','0'))
+    if target_top>=highest or not actor_perms&(ANTI_MANAGE_ROLES|ANTI_ADMIN):return [],'hierarchy_or_permission'
+    candidates=[rid for rid in sorted(tr&ANTI_MOD_ROLES) if not lookup[rid].get('managed') and int(lookup[rid].get('permissions','0'))&(ANTI_BAN|ANTI_ADMIN)]
+    if not candidates:return [],'no_eligible_moderator_role'
+    return candidates,'eligible'
+
+def anti_handle_burst(writer,g,uid,targets):
+    if g['id']!=ANTI_GUILD or writer.bot_id!=ANTI_BOT:raise BridgeError(403,'Anti-nuke scope mismatch')
+    if uid==g.get('owner_id') or uid==ANTI_BOT:return {'ignored':True}
+    client=writer.client;base='/guilds/'+ANTI_GUILD
+    roles=client.fetch(base+'/roles');channels=client.fetch(base+'/channels')
+    if not private_mod_log(ANTI_GUILD,channels,roles):raise BridgeError(409,'Private moderation log unavailable; no roles changed')
+    owner=sf(g.get('owner_id'))
+    bot=client.fetch(base+'/members/'+ANTI_BOT)
+    if bot.get('user',{}).get('id')!=ANTI_BOT:raise BridgeError(403,'Anti-nuke bot identity mismatch')
+    try:target=client.fetch(base+'/members/'+uid)
+    except BridgeError as e:
+        if e.status!=404:raise
+        target={}
+    candidates,reason=anti_removal_plan(roles,bot,target,uid,owner)
+    # Owner is notified in the verified private log before any restrictive action.
+    logbase='/channels/'+BOA_MOD_LOG+'/messages'
+    lines=['<@'+owner+'> ⚠️ **BOA Anti-nuke: серия банов**','Исполнитель: <@'+uid+'>. За короткий промежуток: '+str(len(targets))+' разных участников.',
+           'ID записей журнала: '+', '.join(sorted(targets.values(),key=int)[:12]),
+           'Проверка полномочий: '+('подходящие роли модерации найдены; пытаюсь временно снять' if candidates else 'автоматическое снятие недоступно; нужна ручная проверка ('+reason+')')+'.']
+    content='\n'.join(lines)
+    alert=writer.send(logbase,'POST',{'content':content,'allowed_mentions':{'parse':[],'users':[owner]},'nonce':'anti-'+max(targets.values(),key=int),'enforce_nonce':True})
+    mid=sf(alert.get('id'))
+    removed=[];failed=[]
+    for rid in candidates:
+        try:writer.send(base+'/members/'+uid+'/roles/'+rid,'DELETE',None);removed.append(rid)
+        except BridgeError:failed.append(rid)
+    verified=[];residual=None
+    if candidates:
+        try:
+            after=client.fetch(base+'/members/'+uid)
+            remaining=set(after.get('roles',[]));verified=[rid for rid in removed if rid not in remaining]
+            lookup={r['id']:int(r.get('permissions','0')) for r in client.fetch(base+'/roles')}
+            perms=lookup.get(ANTI_GUILD,0)
+            for rid in remaining:perms|=lookup.get(rid,0)
+            residual=bool(perms&(ANTI_ADMIN|ANTI_BAN))
+        except BridgeError:pass
+    verdict='\n\nСнятые и проверенные роли: '+(', '.join('<@&'+r+'>' for r in verified) if verified else 'нет')+'.'
+    if failed or set(removed)!=set(verified):verdict+=' Не все изменения подтвердились.'
+    if residual is True:verdict+=' **Права на бан остались через другие роли!**'
+    if candidates and residual is None:verdict+=' Остаточные права не удалось проверить.'
+    verdict+=' Возврат прав только вручную после проверки владельцем; баны автоматически не отменяются.'
+    try:writer.send(logbase+'/'+mid,'PATCH',{'content':content+verdict,'allowed_mentions':{'parse':[]}})
+    except BridgeError:pass
+    return {'alert_id':mid,'removed':verified,'residual_ban':residual,'reason':reason}
+
+def anti_nuke_worker(writer):
+    ANTI_HEALTH['enabled']=True
+    started=time.time();last_alert={};g=None
+    while True:
+        try:
+            if g is None:
+                g=writer.scope()
+                if g.get('id')!=ANTI_GUILD or writer.bot_id!=ANTI_BOT:raise BridgeError(403,'Anti-nuke scope mismatch')
+            data=writer.client.fetch('/guilds/'+ANTI_GUILD+'/audit-logs',{'action_type':22,'limit':100})
+            entries=data.get('audit_log_entries')
+            if not isinstance(entries,list):raise BridgeError(503,'Audit log response unavailable')
+            now=time.time()
+            for uid,targets in anti_bursts(entries,now,started).items():
+                if uid==g.get('owner_id') or now-last_alert.get(uid,0)<60:continue
+                try:
+                    result=anti_handle_burst(writer,g,uid,targets)
+                    last_alert[uid]=now;ANTI_HEALTH['incidents']+=1
+                except BridgeError:
+                    # Fail closed, back off before another attempt; never blind mass removal.
+                    last_alert[uid]=now;raise
+            ANTI_HEALTH['last_ok']=dt.datetime.now(dt.timezone.utc).isoformat();ANTI_HEALTH['last_error']=None
+            last_alert={k:v for k,v in last_alert.items() if now-v<300}
+            time.sleep(ANTI_POLL)
+        except BridgeError as exc:
+            ANTI_HEALTH['last_error']='Discord/guard check unavailable ('+str(exc.status)+')'
+            g=None;time.sleep(30 if exc.status in (403,429) else 10)
+        except Exception:
+            ANTI_HEALTH['last_error']='Guard check unavailable';g=None;time.sleep(15)
+
 def main():
     token=os.environ['DISCORD_BOT_TOKEN']; secret=os.environ['BOA_BRIDGE_SECRET']
     if len(secret)<32: raise ValueError('Bridge credential must contain at least 32 characters')
@@ -1037,6 +1236,8 @@ def main():
             os.getenv('BOA_WRITE_TEXT_CHANNELS','').split(','),os.getenv('BOA_WRITE_VOICE_CHANNELS','').split(','),os.getenv('BOA_WRITE_ROLES','').split(','))
     if writer and os.getenv('BOA_WINTER_ENABLED')=='true' and dt.datetime.now(dt.timezone.utc)<=WINTER_END+dt.timedelta(seconds=120):
         threading.Thread(target=winter_worker,args=(writer,),daemon=True).start()
+    if writer and os.getenv('BOA_ANTINUKE_ENABLED')=='true':
+        threading.Thread(target=anti_nuke_worker,args=(writer,),daemon=True).start()
     ThreadingHTTPServer(('0.0.0.0',int(os.getenv('PORT','8080'))),handler_factory(client,secret,writer,write_secret)).serve_forever()
 
 if __name__=='__main__': main()
