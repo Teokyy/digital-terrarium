@@ -1,9 +1,12 @@
 import json
 import os
 import random
+import tempfile
 
-STATE_FILE = "terrarium_state.json"
-LOG_FILE = "terrarium_log.jsonl"
+STATE_DIR = os.getenv("TERRARIUM_STATE_DIR", ".")
+STATE_FILE = os.path.join(STATE_DIR, "terrarium_state.json")
+LOG_FILE = os.path.join(STATE_DIR, "terrarium_log.jsonl")
+REQUIRE_STATE = os.getenv("TERRARIUM_REQUIRE_STATE", "0") == "1"
 MAX_HISTORY = 10
 
 # Transient god effects (not persisted).
@@ -65,12 +68,11 @@ TRAIT_EMOJI = {
 
 
 def next_pawn_id():
-    nums = [
-        int(pid.split("_")[1])
-        for pid in world_state["pawns"]
-        if pid.startswith("pawn_")
-    ]
-    return f"pawn_{max(nums, default=0) + 1}"
+    ids = list(world_state["pawns"]) + [g.get("id", "") for g in world_state.get("graveyard", [])]
+    nums = [int(pid[5:]) for pid in ids if isinstance(pid, str) and pid.startswith("pawn_") and pid[5:].isdigit()]
+    n = max(max(nums, default=0), int(world_state.get("pawn_count", 0))) + 1
+    world_state["pawn_count"] = n
+    return f"pawn_{n}"
 
 
 def next_wild_id():
@@ -215,6 +217,8 @@ world_state = {
     "heirlooms": [],
     "adoptions": {},
     "extinct": False,
+    "manually_paused": False,
+    "pawn_count": 2,
     "tiles": {},
     "visitors": [],
     "raiders": [],
@@ -319,6 +323,8 @@ def reset_world():
     world_state["heirlooms"] = []
     world_state["adoptions"] = {}
     world_state["extinct"] = False
+    world_state["manually_paused"] = False
+    world_state["pawn_count"] = 2
     world_state["tiles"] = {}
     world_state["visitors"] = []
     world_state["raiders"] = []
@@ -453,22 +459,43 @@ def _migrate_event(ev):
 
 
 def save_state():
+    temp = None
     try:
-        with open(STATE_FILE, "w", encoding="utf-8") as f:
+        directory = os.path.dirname(os.path.abspath(STATE_FILE))
+        os.makedirs(directory, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
+                                         prefix=".terrarium-state-", delete=False) as f:
+            temp = f.name
             json.dump(world_state, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, STATE_FILE)
+        temp = None
     except OSError as e:
         print(f"State save failed: {e}")
+        if REQUIRE_STATE:
+            raise
+    finally:
+        if temp is not None:
+            try: os.unlink(temp)
+            except OSError: pass
 
 
 def load_state():
     if not os.path.exists(STATE_FILE):
+        if REQUIRE_STATE:
+            raise RuntimeError("Required saved world is missing; refusing to create a fresh world")
         reset_world()
         return
     try:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             loaded = json.load(f)
         world_state["tick"] = loaded.get("tick", 1)
+        if REQUIRE_STATE and not (isinstance(loaded, dict) and isinstance(loaded.get("pawns"), dict) and isinstance(loaded.get("tick"), int) and isinstance(loaded.get("biome"), dict)):
+            raise ValueError("Saved world is incomplete")
         world_state["extinct"] = loaded.get("extinct", False)
+        world_state["manually_paused"] = bool(loaded.get("manually_paused", False))
+        world_state["pawn_count"] = max(0, int(loaded.get("pawn_count", 0)))
         world_state["history"] = [
             _migrate_event(h) for h in loaded.get("history", [])
         ][-MAX_HISTORY:]
@@ -552,17 +579,24 @@ def load_state():
         traditions.setdefault("predators_slain", 0)
         traditions.setdefault("trees_felled", 0)
         traditions.setdefault("rations_shared", 0)
-        if not world_state["pawns"]:
+        if world_state["pawns"]:
+            # Extinction is not a permanent manual pause: survivors were restored.
+            world_state["extinct"] = False
+        else:
             if world_state["graveyard"]:
                 # Real extinction: keep the dataset and stay paused.
                 world_state["extinct"] = True
             else:
+                if REQUIRE_STATE:
+                    raise ValueError("Saved world is empty without history")
                 reset_world()
         print(
             f"Resumed from {STATE_FILE}: tick {world_state['tick']}, "
             f"{len(world_state['pawns'])} pawns"
         )
     except (OSError, ValueError) as e:
+        if REQUIRE_STATE:
+            raise RuntimeError("Saved world could not be loaded; refusing to reset") from e
         print(f"State load failed (starting fresh): {e}")
         reset_world()
 

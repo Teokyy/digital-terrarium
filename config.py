@@ -10,6 +10,8 @@ except ImportError:
 DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
 DISCORD_BOT_TOKEN = os.getenv("DISCORD_BOT_TOKEN", "")
 GOD_CHANNEL_NAME = os.getenv("GOD_CHANNEL_NAME") or None
+TERRARIUM_GUILD_ID = os.getenv("TERRARIUM_GUILD_ID", "")
+LLM_RETRY_SECONDS = max(60, int(os.getenv("LLM_RETRY_SECONDS", "300")))
 BOT_COMMAND_PREFIX = os.getenv("BOT_COMMAND_PREFIX", "!")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemma-4-31b-it")

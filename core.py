@@ -1,6 +1,8 @@
 import asyncio
 import json
 import re
+import time
+from collections import deque
 
 import requests
 
@@ -1085,7 +1087,73 @@ def _sanitize_tick_payload(payload):
     return payload
 
 
+_llm_retry_at = 0.0
+
+
+def _fallback_payload():
+    """Use existing actions without inventing LLM decisions during API outages."""
+    ws = state.world_state
+    biome = ws["biome"]
+    grid = ws["grid"]
+    payload = {"world_event": "ИИ временно недоступен. Колония следует обычным правилам выживания."}
+
+    def safe(x, y, pawn):
+        return (0 <= x < state.GRID_SIZE and 0 <= y < state.GRID_SIZE
+                and grid[y][x] != engine.BURNING_TILE
+                and not engine._is_flooded(x, y)
+                and not engine._taboo_blocks(pawn, [x, y]))
+
+    def next_step(pawn, predicate):
+        x, y = pawn["pos"]
+        visited = {(x, y)}
+        queue = deque([(x, y, None)])
+        while queue:
+            cx, cy, first = queue.popleft()
+            if predicate(cx, cy):
+                return first
+            for direction, (dx, dy) in engine.DIRS.items():
+                nx, ny = cx + dx, cy + dy
+                if (nx, ny) not in visited and safe(nx, ny, pawn):
+                    visited.add((nx, ny))
+                    queue.append((nx, ny, first or direction))
+        return None
+
+    for pid, p in ws["pawns"].items():
+        if p.get("status") != "active":
+            continue
+        v, inv = p["vitals"], p["inventory"]
+        x, y = p["pos"]
+        tile = grid[y][x]
+        action, direction = "Rest", None
+        if v["energy"] >= 35 and v["hp"] >= 45:
+            camp = tuple(state.CAMP_POS)
+            needs_food = inv["food"] < 2 and biome["food_stock"] > 0
+            needs_heat = v["warmth"] < 55 and (biome["shelter"] > 0 or biome["campfire"] > 0)
+            if needs_heat and engine._manhattan(p["pos"], camp) > engine.CAMP_RANGE:
+                direction = next_step(p, lambda a,b: engine._manhattan((a,b),camp) <= engine.CAMP_RANGE)
+            elif (x,y) == camp and inv["wood"] >= engine.BUILD_WOOD_COST and (biome["shelter"] < 100 or biome["campfire"] < 100):
+                action = "Build"
+            elif needs_food and not (needs_heat and v["hunger"] > 45):
+                if tile in engine.FORAGE_TILES and safe(x,y,p):
+                    action = "Forage"
+                else:
+                    direction = next_step(p, lambda a,b: grid[b][a] in engine.FORAGE_TILES and safe(a,b,p))
+            elif inv["wood"] >= engine.BUILD_WOOD_COST and (biome["shelter"] < 100 or biome["campfire"] < 100):
+                direction = next_step(p, lambda a,b: (a,b) == camp)
+            elif inv["wood"] < engine.BUILD_WOOD_COST and biome["wood_stock"] > 0 and not needs_heat:
+                if tile in engine.FOREST_TILES and safe(x,y,p):
+                    action = "Chop"
+                else:
+                    direction = next_step(p, lambda a,b: grid[b][a] in engine.FOREST_TILES and safe(a,b,p))
+            if direction:
+                action = "Move"
+        payload[pid] = {"action": action, "direction": direction,
+                        "narrative": "Обычное действие в резервном режиме."}
+    return payload
+
+
 async def run_tick():
+    global _llm_retry_at
     async with tick_lock:
         print(f"🌱 Tick {state.world_state['tick']} starting...")
 
@@ -1102,30 +1170,36 @@ async def run_tick():
         try:
             TickResponse = schema.build_models()
         except ValueError as e:
-            print(f"❌ Schema error: {e}")
+            print(f"⚠️ Schema unavailable: {e}")
+            engine.resolve_actions({})
             state.world_state["tick"] += 1
             state.save_state()
+            await feed.broadcast(feed.build_snapshot())
             return
 
-        prompt = prompts.build_prompt()
-        try:
-            content, model_used = await asyncio.to_thread(
-                _llm_call,
-                prompts.SYSTEM_PROMPT,
-                prompt,
-                TickResponse,
-                config.LLM_TEMPERATURE,
-            )
-            if not content:
-                raise ValueError("LLM returned empty content")
-            payload = _sanitize_tick_payload(json.loads(content))
-            data = TickResponse.model_validate(payload)
-            print(f"🤖 Tick #{state.world_state['tick']} decided by {model_used}")
-        except Exception as e:
-            print(f"❌ LLM or parsing error: {e}")
-            state.world_state["tick"] += 1
-            state.save_state()
-            return
+        data = None
+        if time.monotonic() >= _llm_retry_at:
+            try:
+                content, model_used = await asyncio.to_thread(
+                    _llm_call,
+                    prompts.SYSTEM_PROMPT,
+                    prompts.build_prompt(),
+                    TickResponse,
+                    config.LLM_TEMPERATURE,
+                )
+                if not content:
+                    raise ValueError("LLM returned empty content")
+                payload = _sanitize_tick_payload(json.loads(content))
+                data = TickResponse.model_validate(payload)
+                _llm_retry_at = 0.0
+                print(f"🤖 Tick #{state.world_state['tick']} decided by {model_used}")
+            except Exception:
+                # Avoid logging API request details or retrying both models every minute.
+                _llm_retry_at = time.monotonic() + config.LLM_RETRY_SECONDS
+                print("⚠️ AI unavailable; switching to deterministic actions temporarily.")
+        if data is None:
+            data = TickResponse.model_validate(_fallback_payload())
+            print(f"🌿 Tick #{state.world_state['tick']} uses fallback rules")
 
         events.add_event("world", description=data.world_event)
         dead_tick = state.world_state["tick"]

@@ -27,6 +27,32 @@ def is_god_channel():
     return commands.check(predicate)
 
 
+def _is_world_admin(ctx, owner_only=False):
+    guild = getattr(ctx, "guild", None)
+    if guild is None or str(getattr(guild, "id", "")) != config.TERRARIUM_GUILD_ID:
+        return False
+    if GOD_CHANNEL_NAME is not None and getattr(ctx.channel, "name", None) != GOD_CHANNEL_NAME:
+        return False
+    author = getattr(ctx, "author", None)
+    if author is None or getattr(author, "bot", False):
+        return False
+    if getattr(author, "id", None) == guild.owner_id:
+        return True
+    permissions = getattr(author, "guild_permissions", None)
+    return not owner_only and bool(permissions and (
+        permissions.administrator or permissions.manage_guild
+    ))
+
+
+def world_admin(owner_only=False):
+    async def predicate(ctx):
+        if not _is_world_admin(ctx, owner_only=owner_only):
+            await ctx.send("🔒 Эта команда доступна только администрации Terrarium.")
+            return False
+        return True
+    return commands.check(predicate)
+
+
 def _random_name():
     used = {p["name"].lower() for p in state.world_state["pawns"].values()}
     for n in state.NAME_POOL:
@@ -128,7 +154,7 @@ def _pawn_line(pid, pawn):
 
 
 @bot.command(name="add")
-@is_god_channel()
+@world_admin()
 async def add_pawn(ctx, name: str = None, hp: int = 100, energy: int = 80):
     """!add [name] [hp] [energy] — spawn a new pawn (name and job auto-generated if omitted)."""
     async with core.tick_lock:
@@ -136,7 +162,13 @@ async def add_pawn(ctx, name: str = None, hp: int = 100, energy: int = 80):
             name = _random_name()
         pawn = _spawn_pawn(name, hp=max(0, min(100, hp)), energy=max(0, min(100, energy)))
         state.world_state["pawns"][pawn["id"]] = pawn
+        revived = state.world_state.get("extinct", False)
+        if revived:
+            state.world_state["extinct"] = False
         state.save_state()
+        await feed.broadcast(feed.build_snapshot())
+        if revived and not state.world_state.get("manually_paused", False):
+            core.pause_event.set()
         await ctx.send(
             f"✨ Spawned **{name}** {['♂', '♀'][pawn['sex'] == 'F']} "
             f"the {pawn['job']} (HP {hp} | Energy {energy})."
@@ -144,7 +176,7 @@ async def add_pawn(ctx, name: str = None, hp: int = 100, energy: int = 80):
 
 
 @bot.command(name="job")
-@is_god_channel()
+@world_admin()
 async def set_job(ctx, pawn_id: str, job: str):
     """!job <name|pawn_id> <job> — set a pawn's job (flavor only)."""
     async with core.tick_lock:
@@ -159,7 +191,7 @@ async def set_job(ctx, pawn_id: str, job: str):
 
 
 @bot.command(name="rename")
-@is_god_channel()
+@world_admin()
 async def rename_pawn(ctx, pawn_id: str, new_name: str):
     """!rename <name|pawn_id> <newname> — rename a pawn."""
     async with core.tick_lock:
@@ -175,7 +207,7 @@ async def rename_pawn(ctx, pawn_id: str, new_name: str):
 
 
 @bot.command(name="remove")
-@is_god_channel()
+@world_admin()
 async def remove_pawn(ctx, pawn_id: str):
     """!remove <name|pawn_id> — remove a pawn."""
     async with core.tick_lock:
@@ -192,7 +224,7 @@ async def remove_pawn(ctx, pawn_id: str):
 
 
 @bot.command(name="god")
-@is_god_channel()
+@world_admin()
 async def god_edit(ctx, pawn_id: str, stat: str, value: str = "50"):
     """!god <name|pawn_id> <hp|energy|hunger|warmth|morale|sex|wood|food|revive> [value]"""
     async with core.tick_lock:
@@ -237,7 +269,7 @@ async def god_edit(ctx, pawn_id: str, stat: str, value: str = "50"):
 
 
 @bot.command(name="order")
-@is_god_channel()
+@world_admin()
 async def order(ctx, pawn_id: str, action: str, target: str = None):
     """!order <name|pawn_id> <Chop|Rest|Scout|Attack|Forage|Build|Share|Move|Mate|Interact> [target|verb]"""
     async with core.tick_lock:
@@ -288,7 +320,7 @@ async def order(ctx, pawn_id: str, action: str, target: str = None):
 
 
 @bot.command(name="directive")
-@is_god_channel()
+@world_admin()
 async def directive(ctx, *, text: str = None):
     """!directive <text> — inject a system-wide directive into the LLM prompt (guides every pawn each tick until cleared). `!directive clear` removes it; `!directive` shows the current one."""
     if text is None:
@@ -309,7 +341,7 @@ async def directive(ctx, *, text: str = None):
 
 
 @bot.command(name="say")
-@is_god_channel()
+@world_admin()
 async def say(ctx, pawn_id: str, *, instruction: str):
     """!say <name|pawn_id> <instruction> — whisper flavor to a pawn."""
     async with core.tick_lock:
@@ -766,7 +798,7 @@ async def my_pawn(ctx):
 
 
 @bot.command(name="tick")
-@is_god_channel()
+@world_admin()
 async def force_tick(ctx):
     """!tick — force a tick immediately."""
     await ctx.send("⏩ Forcing a tick...")
@@ -775,25 +807,38 @@ async def force_tick(ctx):
 
 
 @bot.command(name="pause")
-@is_god_channel()
+@world_admin()
 async def pause(ctx):
     """!pause — halt the scheduler."""
     core.pause_event.clear()
+    async with core.tick_lock:
+        state.world_state["manually_paused"] = True
+        state.save_state()
     await ctx.send("⏸️ Terrarium paused.")
 
 
 @bot.command(name="resume")
-@is_god_channel()
+@world_admin()
 async def resume(ctx):
     """!resume — resume the scheduler."""
-    core.pause_event.set()
+    async with core.tick_lock:
+        if not state.world_state["pawns"]:
+            await ctx.send("🪦 Сначала добавьте жителя. Мир не возобновлён.")
+            return
+        state.world_state["extinct"] = False
+        state.world_state["manually_paused"] = False
+        state.save_state()
+        core.pause_event.set()
     await ctx.send("▶️ Terrarium resumed.")
 
 
 @bot.command(name="reset")
-@is_god_channel()
-async def reset(ctx):
-    """!reset — wipe the world and restart from tick 1 (two fresh founders)."""
+@world_admin(owner_only=True)
+async def reset(ctx, confirmation: str = ""):
+    """Owner-only reset; deliberately requires a typed confirmation."""
+    if confirmation != "CONFIRM":
+        await ctx.send("⚠️ Это удалит весь мир. Только владелец может подтвердить сброс.")
+        return
     async with core.tick_lock:
         state.reset_world()
         state.god_orders.clear()
@@ -830,8 +875,8 @@ async def on_ready():
             await feed.start()
         except OSError as e:
             print(f"⚠️ World feed failed to start (port {config.FEED_PORT} in use?): {e}")
+    if state.world_state.get("extinct") or state.world_state.get("manually_paused"):
+        print("World is paused — scheduler stays paused.")
+        core.pause_event.clear()
     if tick_task is None or tick_task.done():
         tick_task = asyncio.create_task(core.tick_loop())
-    if state.world_state.get("extinct"):
-        print("🪦 World is extinct — scheduler stays paused.")
-        core.pause_event.clear()
