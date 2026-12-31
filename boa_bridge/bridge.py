@@ -49,6 +49,20 @@ class DiscordRead:
         except (urllib.error.URLError, TimeoutError, ValueError):
             raise BridgeError(503, 'Discord API unavailable') from None
 
+    def post_new_year_png(self, cid, payload, png):
+        # Only called by the exact, hash-verified holiday announcement route.
+        boundary='boa-'+os.urandom(18).hex()
+        head=('--'+boundary+'\r\nContent-Disposition: form-data; name="payload_json"\r\nContent-Type: application/json\r\n\r\n').encode()
+        part=('\r\n--'+boundary+'\r\nContent-Disposition: form-data; name="files[0]"; filename="BOA-2027.png"\r\nContent-Type: image/png\r\n\r\n').encode()
+        body=head+json.dumps(payload,ensure_ascii=False).encode()+part+png+('\r\n--'+boundary+'--\r\n').encode()
+        req=urllib.request.Request(API+'/channels/'+cid+'/messages',data=body,headers={'Authorization':'Bot '+self.token,'User-Agent':'BOAReadBridge/1.0','Content-Type':'multipart/form-data; boundary='+boundary},method='POST')
+        try:
+            with urllib.request.urlopen(req,timeout=25) as result:return json.load(result)
+        except urllib.error.HTTPError as e:
+            if e.code==429:raise BridgeError(429,'Discord rate limited this request; retry later') from None
+            raise BridgeError(503,'Discord upload failed; verify before retrying') from None
+        except (urllib.error.URLError,TimeoutError,ValueError):raise BridgeError(503,'Discord upload outcome uncertain; verify before retrying') from None
+
     def guild(self):
         gid = self.guild_id
         if not gid:
@@ -327,6 +341,32 @@ class DiscordWrite:
         if not isinstance(body,dict) or type(body.get('dry_run')) is not bool:
             raise BridgeError(400,'Explicit dry_run true or false is required')
         g=self.scope(); gid=g['id']; dry=body['dry_run']
+        if path=='/v1/write/new-year-2027':
+            keys(body,{'dry_run','content','png_base64'})
+            cid='1543070807637360671'
+            if gid!='1542916735613673482' or self.bot_id!='1543059170717343764':raise BridgeError(403,'Holiday announcement scope mismatch')
+            if dt.datetime.now(dt.timezone.utc)>dt.datetime(2026,12,31,18,59,59,tzinfo=dt.timezone.utc):raise BridgeError(409,'Holiday preview expired; do not post')
+            self.client.check_channel(g,cid)
+            ch=self.client.fetch('/channels/'+cid)
+            if ch.get('guild_id')!=gid or ch.get('type') not in (0,5):raise BridgeError(403,'News channel identity mismatch')
+            content=bounded(body.get('content'),1,2000)
+            if hashlib.sha256(content.encode()).hexdigest()!='058f29817ea36886eec7e51e7c171d2096debb7f4d686267924b828596936e43':raise BridgeError(403,'Message must match approved holiday copy')
+            raw=body.get('png_base64')
+            if not isinstance(raw,str) or len(raw)>3500000:raise BridgeError(400,'Invalid holiday image')
+            try:png=base64.b64decode(raw,validate=True)
+            except ValueError:raise BridgeError(400,'Invalid image encoding') from None
+            if len(png)!=2557820 or hashlib.sha256(png).hexdigest()!='97c6b7415abdd8c172dd125186e592a08126c891ab0d15ba1f706c3a7dc5b9e0':raise BridgeError(403,'Image must match approved corrected card')
+            payload={'content':content,'allowed_mentions':{'parse':[]},'nonce':'boa-newyear-2027','enforce_nonce':True,'attachments':[{'id':0,'filename':'BOA-2027.png'}]}
+            if dry:return {'dry_run':True,'channel':cid,'image_size':len(png),'mass_mentions':False}
+            with self.lock:
+                base='/channels/'+cid+'/messages'
+                rows=self.client.fetch(base,{'limit':50})
+                prior=next((m for m in rows if m.get('author',{}).get('id')==self.bot_id and m.get('content')==content),None)
+                sent=prior or self.client.post_new_year_png(cid,payload,png)
+                check=self.client.fetch(base+'/'+sent['id'])
+                attachments=check.get('attachments',[])
+                if check.get('content')!=content or check.get('author',{}).get('id')!=self.bot_id or not any(a.get('filename')=='BOA-2027.png' and a.get('size')==len(png) for a in attachments):raise BridgeError(503,'Holiday post verification incomplete; inspect before retrying')
+                return {'verified':True,'id':sent['id'],'channel':cid,'attachment_verified':True,'already_sent':bool(prior)}
         if path=='/v1/write/pulpit-avatar':
             keys(body,{'dry_run','png_base64','expected_avatar'})
             # Single exact user-approved original pet artwork, never arbitrary profile content.
@@ -1050,7 +1090,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/staff-operator-checkin','/v1/write/terrarium-command-guard','/v1/write/terrarium-guide','/v1/write/game-onboarding','/v1/write/game-role-guide','/v1/write/expand-recruitment','/v1/write/operator-interview','/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/new-year-2027','/v1/write/staff-operator-checkin','/v1/write/terrarium-command-guard','/v1/write/terrarium-guide','/v1/write/game-onboarding','/v1/write/game-role-guide','/v1/write/expand-recruitment','/v1/write/operator-interview','/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
@@ -1078,7 +1118,7 @@ def handler_factory(client, secret, writer=None, write_secret=None):
             try:
                 if self.headers.get('Content-Type','').split(';')[0]!='application/json': raise BridgeError(415,'JSON required')
                 n=int(self.headers.get('Content-Length','0'))
-                if not 0<n<=(1901000 if self.path=='/v1/write/pulpit-avatar' else 16384): raise BridgeError(413,'Invalid request body size')
+                if not 0<n<=(3505000 if self.path=='/v1/write/new-year-2027' else 1901000 if self.path=='/v1/write/pulpit-avatar' else 16384): raise BridgeError(413,'Invalid request body size')
                 self.connection.settimeout(10)
                 data=writer.route(self.path,json.loads(self.rfile.read(n)))
                 self.reply(200,{'data':data})
