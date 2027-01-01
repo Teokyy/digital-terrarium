@@ -927,6 +927,30 @@ class DiscordWrite:
                 check=self.client.fetch('/channels/'+cid+'/messages/'+sent['id'])
                 if check.get('content')!=payload['content'] or check.get('author',{}).get('id')!=self.bot_id:raise BridgeError(503,'Thank-you verification incomplete')
                 return {'verified':True,'id':sent['id'],'channel':cid}
+        if path=='/v1/write/nitro-race-winner-ping':
+            # One owner-authorized winner notification, not general mention permission.
+            keys(body,{'dry_run','target'})
+            cid='1585393294207221842';mid='1588486056842362890';rid='1583239462501097492';uid=sf(body.get('target'))
+            if gid!='1542916735613673482' or self.bot_id!='1543059170717343764':raise BridgeError(403,'Winner scope mismatch')
+            if dt.datetime.now(dt.timezone.utc)>dt.datetime(2027,1,2,18,59,59,tzinfo=dt.timezone.utc):raise BridgeError(409,'Winner notification expired')
+            if cid not in self.text_channels:raise BridgeError(403,'Channel not allowlisted')
+            self.client.check_channel(g,cid)
+            source=self.client.fetch('/channels/'+cid+'/messages/'+mid)
+            if source.get('id')!=mid or source.get('channel_id')!=cid or source.get('author',{}).get('id')!=self.bot_id or '**1 место — Инкари: 7 фанатов**' not in source.get('content',''):raise BridgeError(403,'Winner announcement mismatch')
+            audience=self.client.member_roles(g,[rid]).get(rid,[])
+            if len(audience)!=1 or audience[0].get('id')!=uid:raise BridgeError(403,'Winner identity not uniquely verified')
+            content=f'<@{uid}> поздравляем с победой в New Year Nitro Race! 🏆❤️'
+            payload={'content':content,'allowed_mentions':{'parse':[],'users':[uid],'replied_user':False},
+                    'message_reference':{'message_id':mid,'channel_id':cid,'guild_id':gid,'fail_if_not_exists':True},
+                    'nonce':'nitro-race-winner-ping','enforce_nonce':True}
+            if dry:return {'dry_run':True,'channel':cid,'target':uid,'reply_to':mid}
+            with self.lock:
+                rows=self.client.fetch('/channels/'+cid+'/messages',{'limit':50})
+                prior=next((m for m in rows if m.get('author',{}).get('id')==self.bot_id and m.get('content')==content and (m.get('message_reference') or {}).get('message_id')==mid),None)
+                sent=prior or self.send('/channels/'+cid+'/messages','POST',payload)
+                check=self.client.fetch('/channels/'+cid+'/messages/'+sent['id'])
+                if check.get('content')!=content or check.get('author',{}).get('id')!=self.bot_id or {u.get('id') for u in check.get('mentions',[])}!={uid}:raise BridgeError(503,'Winner mention verification incomplete')
+                return {'verified':True,'id':sent['id'],'channel':cid,'target':uid}
         if path=='/v1/write/message':
             keys(body,{'dry_run','channel','content','nonce','reply_to'})
             cid=sf(body.get('channel')); content=bounded(body.get('content'),1,2000)
@@ -1090,7 +1114,7 @@ def timestamp(value):
         return t.astimezone(dt.timezone.utc)
     except ValueError: raise BridgeError(400,'Use ISO timestamp with timezone') from None
 
-WRITE_ROUTES={'/v1/write/new-year-2027','/v1/write/staff-operator-checkin','/v1/write/terrarium-command-guard','/v1/write/terrarium-guide','/v1/write/game-onboarding','/v1/write/game-role-guide','/v1/write/expand-recruitment','/v1/write/operator-interview','/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
+WRITE_ROUTES={'/v1/write/nitro-race-winner-ping','/v1/write/new-year-2027','/v1/write/staff-operator-checkin','/v1/write/terrarium-command-guard','/v1/write/terrarium-guide','/v1/write/game-onboarding','/v1/write/game-role-guide','/v1/write/expand-recruitment','/v1/write/operator-interview','/v1/write/polls-readonly','/v1/write/thanks-aether','/v1/write/pulpit-avatar','/v1/write/server-safety','/v1/write/winter-card','/v1/write/approved-staff','/v1/write/recruitment-card','/v1/write/refresh-giveaway','/v1/write/repair-navigator','/v1/write/reorder-boa-categories','/v1/write/message','/v1/write/event','/v1/write/role'}
 
 def handler_factory(client, secret, writer=None, write_secret=None):
     class Handler(BaseHTTPRequestHandler):
